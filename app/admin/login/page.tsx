@@ -1,9 +1,22 @@
 "use client";
 
-import { useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { createClient } from "@/lib/supabase";
 import { Suspense } from "react";
+import {
+  conditionalUiAvailable,
+  isChallengeExpired,
+  isPasskeyCancel,
+  passkeyErrorMessage,
+  passkeysSupported,
+} from "@/lib/passkeys";
+
+/** Only follow same-site relative redirects. */
+function safeRedirect(raw: string | null): string {
+  if (!raw || !raw.startsWith("/") || raw.startsWith("//") || raw.startsWith("/\\")) return "/admin";
+  return raw;
+}
 
 function LoginForm() {
   const [email, setEmail] = useState("");
@@ -14,10 +27,90 @@ function LoginForm() {
   const [forgotMode, setForgotMode] = useState(false);
   const [resetSent, setResetSent] = useState(false);
   const [resetLoading, setResetLoading] = useState(false);
-  const router = useRouter();
+  const [passkeyLoading, setPasskeyLoading] = useState(false);
+  const [showPasskey, setShowPasskey] = useState(false);
+  const conditionalAbort = useRef<AbortController | null>(null);
   const searchParams = useSearchParams();
 
   const oauthError = searchParams.get("error");
+  const redirectTo = safeRedirect(searchParams.get("redirect"));
+
+  /**
+   * Finish any sign-in: confirm the account is an admin (track-login goes
+   * through requireAdmin), record the login, then hard-navigate so middleware
+   * sees the new auth cookie.
+   */
+  const finishSignIn = useCallback(async (): Promise<boolean> => {
+    try {
+      const res = await fetch("/api/admin/track-login", { method: "POST" });
+      if (res.status === 401 || res.status === 403) {
+        await createClient().auth.signOut();
+        setError("That account isn't authorized for admin access. Ask an admin to invite you first.");
+        return false;
+      }
+    } catch {
+      // Login tracking is best-effort; middleware still guards every page.
+    }
+    window.location.href = redirectTo;
+    return true;
+  }, [redirectTo]);
+
+  /**
+   * Passkey sign-in. `conditional` runs quietly in the background and offers
+   * the passkey in the email field's autofill; otherwise the browser shows its
+   * passkey picker right away.
+   */
+  const startPasskeySignIn = useCallback(
+    async (conditional: boolean) => {
+      // Only one WebAuthn request may be pending: cancel the autofill one first.
+      conditionalAbort.current?.abort();
+      const controller = new AbortController();
+      if (conditional) conditionalAbort.current = controller;
+      else {
+        conditionalAbort.current = null;
+        setPasskeyLoading(true);
+        setError(null);
+      }
+
+      const supabase = createClient();
+      const { error: pkError } = await supabase.auth.signInWithPasskey({
+        options: { signal: controller.signal, ...(conditional ? { mediation: "conditional" as const } : {}) },
+      });
+
+      if (!pkError) {
+        const ok = await finishSignIn();
+        if (!ok) setPasskeyLoading(false);
+        return;
+      }
+      if (!conditional) setPasskeyLoading(false);
+      if (controller.signal.aborted) return;
+      if ((pkError as { code?: string }).code === "passkey_disabled") {
+        // Not enabled on the Supabase project: hide the option rather than nag.
+        setShowPasskey(false);
+        if (!conditional) setError(passkeyErrorMessage(pkError, "sign-in"));
+        return;
+      }
+      if (conditional && isChallengeExpired(pkError)) {
+        // Autofill sat open past the 5-minute challenge window; re-arm it.
+        startPasskeySignIn(true);
+        return;
+      }
+      if (!isPasskeyCancel(pkError)) setError(passkeyErrorMessage(pkError, "sign-in"));
+    },
+    [finishSignIn]
+  );
+
+  useEffect(() => {
+    setShowPasskey(passkeysSupported());
+    let active = true;
+    conditionalUiAvailable().then((ok) => {
+      if (ok && active) startPasskeySignIn(true);
+    });
+    return () => {
+      active = false;
+      conditionalAbort.current?.abort();
+    };
+  }, [startPasskeySignIn]);
 
   const handleGoogleSignIn = async () => {
     setGoogleLoading(true);
@@ -73,19 +166,14 @@ function LoginForm() {
       return;
     }
 
-    // Track last login time via server route (bypasses RLS)
-    const userEmail = authData.user?.email ?? email;
-    try {
-      await fetch("/api/admin/track-login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: userEmail }),
-      });
-    } catch {}
+    if (!authData.session) {
+      setError("Invalid email or password");
+      setLoading(false);
+      return;
+    }
 
-    const redirect = searchParams.get("redirect") || "/admin";
-    // Hard navigate so the browser sends the updated auth cookie to middleware
-    window.location.href = redirect;
+    conditionalAbort.current?.abort();
+    if (!(await finishSignIn())) setLoading(false);
   };
 
   return (
@@ -211,12 +299,48 @@ function LoginForm() {
             </form>
           )
         ) : (
+          <>
+          {showPasskey && (
+            <>
+              <button
+                type="button"
+                onClick={() => startPasskeySignIn(false)}
+                disabled={passkeyLoading}
+                style={{
+                  width: "100%",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: "0.6rem",
+                  padding: "0.8rem 1rem",
+                  background: "var(--charcoal)",
+                  color: "var(--gold)",
+                  border: "none",
+                  cursor: passkeyLoading ? "wait" : "pointer",
+                  fontSize: "0.95rem",
+                  opacity: passkeyLoading ? 0.7 : 1,
+                }}
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="7.5" cy="15.5" r="4.5" />
+                  <path d="M10.7 12.3L20 3m-3 3l3 3m-6 0l2 2" />
+                </svg>
+                {passkeyLoading ? "Waiting for passkey…" : "Sign in with a passkey"}
+              </button>
+              <div style={{ display: "flex", alignItems: "center", margin: "1.5rem 0", gap: "1rem" }}>
+                <div style={{ flex: 1, height: "1px", background: "#ddd" }} />
+                <span style={{ color: "var(--text-light)", fontSize: "0.85rem" }}>or use your password</span>
+                <div style={{ flex: 1, height: "1px", background: "#ddd" }} />
+              </div>
+            </>
+          )}
           <form onSubmit={handleSubmit} className="sponsor-form" style={{ maxWidth: "100%", margin: 0 }}>
             <div className="form-group">
               <label htmlFor="email">Email</label>
               <input
                 type="email"
                 id="email"
+                autoComplete="username webauthn"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 required
@@ -258,6 +382,7 @@ function LoginForm() {
               Forgot password?
             </button>
           </form>
+          </>
         )}
 
         <div

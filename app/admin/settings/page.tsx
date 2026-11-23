@@ -16,8 +16,9 @@ import {
   sponsorPaymentAdminNotificationEmail,
 } from "@/lib/email-templates";
 import type { Registration, HelpRequest, Sponsor } from "@/types/database";
+import PasskeyManager from "@/components/admin/PasskeyManager";
 
-type Tab = "configuration" | "emails";
+type Tab = "configuration" | "emails" | "passkeys";
 
 const sampleReg: Registration = {
   id: "sample",
@@ -150,6 +151,12 @@ const sampleSponsorPaymentAdminHtml = sponsorPaymentAdminNotificationEmail(sampl
 
 export default function SettingsPage() {
   const [tab, setTab] = useState<Tab>("configuration");
+
+  // Deep link: /admin/settings?tab=passkeys
+  useEffect(() => {
+    const requested = new URLSearchParams(window.location.search).get("tab");
+    if (requested === "passkeys" || requested === "emails") setTab(requested);
+  }, []);
   const [maxRegs, setMaxRegs] = useState<number>(MAX_REGISTRATIONS);
   const [savedMax, setSavedMax] = useState<number>(MAX_REGISTRATIONS);
   const [loading, setLoading] = useState(true);
@@ -209,6 +216,7 @@ export default function SettingsPage() {
   const tabs: { key: Tab; label: string }[] = [
     { key: "configuration", label: "Configuration" },
     { key: "emails", label: "Email Templates" },
+    { key: "passkeys", label: "Passkeys" },
   ];
 
   if (loading) {
@@ -266,6 +274,8 @@ export default function SettingsPage() {
       </div>
 
       {/* Tab content */}
+      {tab === "passkeys" && <PasskeyManager />}
+
       {tab === "configuration" && (
         <div
           style={{

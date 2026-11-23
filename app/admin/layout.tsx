@@ -7,6 +7,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase";
 import type { Admin } from "@/types/database";
 import { AdminEventProvider, AdminEventSwitcher, AdminReadOnlyBanner } from "@/components/admin/AdminEventContext";
+import PasskeyPrompt from "@/components/admin/PasskeyPrompt";
 
 type NavItem = { href: string; label: string; icon: string };
 type NavGroup = { label: string; items: NavItem[] };
@@ -358,6 +359,7 @@ export default function AdminLayout({
       {/* Main content */}
       <div className="admin-content">
         <div style={{ padding: "2rem", maxWidth: "1400px", margin: "0 auto" }}>
+          <PasskeyPrompt />
           <AdminReadOnlyBanner />
           {children}
         </div>
