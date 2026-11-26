@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/requireAdmin";
 import { createServerClient } from "@/lib/supabase-server";
+import { escapeLike } from "@/lib/escapeLike";
 
 export async function POST(request: NextRequest) {
   const auth = await requireAdmin(request);
@@ -17,7 +18,7 @@ export async function POST(request: NextRequest) {
     await supabase
       .from("admins")
       .update({ last_login_at: new Date().toISOString() })
-      .ilike("email", email);
+      .ilike("email", escapeLike(email));
 
     return NextResponse.json({ success: true });
   } catch {

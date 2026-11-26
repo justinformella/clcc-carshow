@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase";
 import {
-  isPasskeyCancel,
+  isPasskeyAbort,
   passkeyErrorMessage,
   passkeyPromptSnoozed,
   platformAuthenticatorAvailable,
@@ -20,16 +20,20 @@ import {
 export default function PasskeyPrompt() {
   const [state, setState] = useState<"hidden" | "offer" | "working" | "done">("hidden");
   const [error, setError] = useState<string | null>(null);
+  const [userId, setUserId] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      if (passkeyPromptSnoozed()) return;
-      if (!(await platformAuthenticatorAvailable())) return;
       const supabase = createClient();
+      const { data: sessionData } = await supabase.auth.getSession();
+      const id = sessionData.session?.user.id;
+      if (!id || passkeyPromptSnoozed(id)) return;
+      if (!(await platformAuthenticatorAvailable())) return;
       const { data, error: listError } = await supabase.auth.passkey.list();
       // listError covers "passkeys not enabled on the project": stay quiet.
       if (cancelled || listError || !data || data.length > 0) return;
+      setUserId(id);
       setState("offer");
     })();
     return () => {
@@ -46,14 +50,14 @@ export default function PasskeyPrompt() {
     const { error: regError } = await supabase.auth.registerPasskey();
     if (regError) {
       setState("offer");
-      if (!isPasskeyCancel(regError)) setError(passkeyErrorMessage(regError, "register"));
+      if (!isPasskeyAbort(regError)) setError(passkeyErrorMessage(regError, "register"));
       return;
     }
     setState("done");
   };
 
   const dismiss = (forever: boolean) => {
-    snoozePasskeyPrompt(forever);
+    if (userId) snoozePasskeyPrompt(userId, forever);
     setState("hidden");
   };
 

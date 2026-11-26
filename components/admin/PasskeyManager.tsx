@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase";
 import {
   clearPasskeyPromptSnooze,
-  isPasskeyCancel,
+  isPasskeyAbort,
   passkeyErrorMessage,
   passkeysSupported,
 } from "@/lib/passkeys";
@@ -61,7 +61,7 @@ export default function PasskeyManager() {
     const { error: regError } = await supabase.auth.registerPasskey();
     setAdding(false);
     if (regError) {
-      if (!isPasskeyCancel(regError)) setError(passkeyErrorMessage(regError, "register"));
+      if (!isPasskeyAbort(regError)) setError(passkeyErrorMessage(regError, "register"));
       return;
     }
     setNotice("Passkey created.");
@@ -101,7 +101,11 @@ export default function PasskeyManager() {
       return;
     }
     // If they removed their last one, let the "create a passkey" nudge come back.
-    if (passkeys && passkeys.length <= 1) clearPasskeyPromptSnooze();
+    if (passkeys && passkeys.length <= 1) {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const uid = sessionData.session?.user.id;
+      if (uid) clearPasskeyPromptSnooze(uid);
+    }
     setNotice("Passkey removed. You'll also want to delete it from your device or password manager.");
     await load();
   };

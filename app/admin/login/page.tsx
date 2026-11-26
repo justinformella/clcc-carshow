@@ -6,17 +6,14 @@ import { createClient } from "@/lib/supabase";
 import { Suspense } from "react";
 import {
   conditionalUiAvailable,
+  isCeremonyOutcome,
   isChallengeExpired,
-  isPasskeyCancel,
+  isPasskeyAbort,
+  isPasskeyNotAllowed,
   passkeyErrorMessage,
   passkeysSupported,
 } from "@/lib/passkeys";
-
-/** Only follow same-site relative redirects. */
-function safeRedirect(raw: string | null): string {
-  if (!raw || !raw.startsWith("/") || raw.startsWith("//") || raw.startsWith("/\\")) return "/admin";
-  return raw;
-}
+import { safeRedirectPath } from "@/lib/safeRedirect";
 
 function LoginForm() {
   const [email, setEmail] = useState("");
@@ -30,30 +27,49 @@ function LoginForm() {
   const [passkeyLoading, setPasskeyLoading] = useState(false);
   const [showPasskey, setShowPasskey] = useState(false);
   const conditionalAbort = useRef<AbortController | null>(null);
+  const conditionalSupported = useRef(false);
+  const mounted = useRef(false);
+  const manualInFlight = useRef(false);
   const searchParams = useSearchParams();
 
   const oauthError = searchParams.get("error");
-  const redirectTo = safeRedirect(searchParams.get("redirect"));
+  const rawRedirect = searchParams.get("redirect");
 
   /**
    * Finish any sign-in: confirm the account is an admin (track-login goes
    * through requireAdmin), record the login, then hard-navigate so middleware
-   * sees the new auth cookie.
+   * sees the new auth cookie. Only a definite 403 ("not in the admins table")
+   * signs the user out; a 503 means the check couldn't run, and middleware
+   * plus requireAdmin still guard everything after the redirect.
    */
   const finishSignIn = useCallback(async (): Promise<boolean> => {
     try {
       const res = await fetch("/api/admin/track-login", { method: "POST" });
-      if (res.status === 401 || res.status === 403) {
+      if (res.status === 403) {
         await createClient().auth.signOut();
         setError("That account isn't authorized for admin access. Ask an admin to invite you first.");
         return false;
       }
     } catch {
-      // Login tracking is best-effort; middleware still guards every page.
+      // Login tracking is best-effort.
     }
-    window.location.href = redirectTo;
+    window.location.href = safeRedirectPath(rawRedirect, window.location.origin);
     return true;
-  }, [redirectTo]);
+  }, [rawRedirect]);
+
+  // Latest startPasskeySignIn, so retries never call a stale copy.
+  const startRef = useRef<(conditional: boolean) => void>(() => {});
+
+  /** Put the passkey back in the email field's autofill after a failed attempt. */
+  const rearmAutofill = useCallback(() => {
+    // Short delay so a browser that rejects immediately can't cause a tight loop.
+    setTimeout(() => {
+      // Never cancel a passkey request the user started by clicking the button.
+      if (mounted.current && conditionalSupported.current && !manualInFlight.current) {
+        startRef.current(true);
+      }
+    }, 750);
+  }, []);
 
   /**
    * Passkey sign-in. `conditional` runs quietly in the background and offers
@@ -68,6 +84,7 @@ function LoginForm() {
       if (conditional) conditionalAbort.current = controller;
       else {
         conditionalAbort.current = null;
+        manualInFlight.current = true;
         setPasskeyLoading(true);
         setError(null);
       }
@@ -76,41 +93,56 @@ function LoginForm() {
       const { error: pkError } = await supabase.auth.signInWithPasskey({
         options: { signal: controller.signal, ...(conditional ? { mediation: "conditional" as const } : {}) },
       });
+      if (!conditional) manualInFlight.current = false;
 
       if (!pkError) {
         const ok = await finishSignIn();
-        if (!ok) setPasskeyLoading(false);
+        if (!ok) {
+          setPasskeyLoading(false);
+          rearmAutofill();
+        }
         return;
       }
       if (!conditional) setPasskeyLoading(false);
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || isPasskeyAbort(pkError)) return;
+
       if ((pkError as { code?: string }).code === "passkey_disabled") {
         // Not enabled on the Supabase project: hide the option rather than nag.
         setShowPasskey(false);
         if (!conditional) setError(passkeyErrorMessage(pkError, "sign-in"));
         return;
       }
-      if (conditional && isChallengeExpired(pkError)) {
-        // Autofill sat open past the 5-minute challenge window; re-arm it.
-        startPasskeySignIn(true);
+
+      if (conditional) {
+        // Network/config failures: stay quiet and don't retry (avoids a loop).
+        if (!isCeremonyOutcome(pkError)) return;
+        // An expired challenge or a dismissed autofill isn't worth a message.
+        if (!isChallengeExpired(pkError) && !isPasskeyNotAllowed(pkError)) {
+          setError(passkeyErrorMessage(pkError, "sign-in"));
+        }
+        rearmAutofill();
         return;
       }
-      if (!isPasskeyCancel(pkError)) setError(passkeyErrorMessage(pkError, "sign-in"));
+
+      setError(passkeyErrorMessage(pkError, "sign-in"));
+      rearmAutofill();
     },
-    [finishSignIn]
+    [finishSignIn, rearmAutofill]
   );
+  startRef.current = startPasskeySignIn;
 
   useEffect(() => {
+    mounted.current = true;
     setShowPasskey(passkeysSupported());
-    let active = true;
     conditionalUiAvailable().then((ok) => {
-      if (ok && active) startPasskeySignIn(true);
+      conditionalSupported.current = ok;
+      if (ok && mounted.current) startRef.current(true);
     });
     return () => {
-      active = false;
+      mounted.current = false;
       conditionalAbort.current?.abort();
     };
-  }, [startPasskeySignIn]);
+  }, []);
 
   const handleGoogleSignIn = async () => {
     setGoogleLoading(true);
@@ -173,7 +205,10 @@ function LoginForm() {
     }
 
     conditionalAbort.current?.abort();
-    if (!(await finishSignIn())) setLoading(false);
+    if (!(await finishSignIn())) {
+      setLoading(false);
+      rearmAutofill();
+    }
   };
 
   return (
@@ -231,9 +266,7 @@ function LoginForm() {
               textAlign: "center",
             }}
           >
-            {oauthError === "not_admin"
-              ? "Your Google account is not authorized. Ask an admin to invite you first."
-              : error}
+            {error ?? "Your Google account is not authorized. Ask an admin to invite you first."}
           </div>
         )}
 

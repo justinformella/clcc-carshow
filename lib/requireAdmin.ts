@@ -1,8 +1,10 @@
 import crypto from "crypto";
 import { NextResponse } from "next/server";
 import { createServerClient as createSsrClient } from "@supabase/ssr";
+import { isAuthRetryableFetchError } from "@supabase/supabase-js";
 import { createServerClient as createServiceClient } from "@/lib/supabase-server";
 import type { Admin } from "@/types/database";
+import { escapeLike } from "@/lib/escapeLike";
 
 /**
  * Auth guard for admin-only API routes.
@@ -17,7 +19,9 @@ import type { Admin } from "@/types/database";
  *  - a trusted server-to-server call carrying the `x-clcc-internal` header
  *    (see internalAuthHeader()).
  *
- * Returns 401 when not signed in, 403 when signed in but not an admin.
+ * Returns 401 when not signed in, 403 when signed in but not an admin, and
+ * 503 when the check itself failed (Supabase unreachable, query error), so
+ * callers can tell "not allowed" apart from "couldn't check right now".
  */
 
 export const INTERNAL_AUTH_HEADER = "x-clcc-internal";
@@ -101,7 +105,14 @@ export async function requireAdmin(request: Request): Promise<AdminAuth | NextRe
 
     const {
       data: { user },
+      error: userError,
     } = await authClient.auth.getUser();
+
+    // Supabase Auth unreachable or erroring: that's not "signed out".
+    if (!user && userError && (isAuthRetryableFetchError(userError) || (userError.status ?? 0) >= 500)) {
+      console.error("[requireAdmin] getUser failed:", userError);
+      return NextResponse.json({ error: "Auth check unavailable" }, { status: 503 });
+    }
 
     if (!user?.email) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -111,18 +122,22 @@ export async function requireAdmin(request: Request): Promise<AdminAuth | NextRe
     const { data: admin, error } = await supabase
       .from("admins")
       .select("email, role")
-      .ilike("email", user.email)
+      .ilike("email", escapeLike(user.email))
       .maybeSingle();
 
-    // ilike treats % and _ as wildcards, so also require an exact
-    // case-insensitive match before trusting the row.
-    if (error || !admin || String(admin.email).toLowerCase() !== user.email.toLowerCase()) {
+    if (error) {
+      console.error("[requireAdmin] admins lookup failed:", error);
+      return NextResponse.json({ error: "Auth check unavailable" }, { status: 503 });
+    }
+
+    // Belt and braces: require an exact case-insensitive match before trusting the row.
+    if (!admin || String(admin.email).toLowerCase() !== user.email.toLowerCase()) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     return { email: user.email, role: admin.role as Admin["role"] };
   } catch (err) {
     console.error("[requireAdmin] auth check failed:", err);
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json({ error: "Auth check unavailable" }, { status: 503 });
   }
 }

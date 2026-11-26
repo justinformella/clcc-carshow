@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState, useRef } from "react";
+import { Suspense, useEffect, useState, useRef } from "react";
+import { useSearchParams } from "next/navigation";
 import { createClient } from "@/lib/supabase";
 import { MAX_REGISTRATIONS } from "@/types/database";
 import {
@@ -150,13 +151,24 @@ const sampleSponsorReceiptHtml = sponsorReceiptEmail(sampleSponsor, "Premier Spo
 const sampleSponsorPaymentAdminHtml = sponsorPaymentAdminNotificationEmail(sampleSponsor, "Premier Sponsor", "$1,000", "stripe", null, "#").html;
 
 export default function SettingsPage() {
-  const [tab, setTab] = useState<Tab>("configuration");
+  return (
+    <Suspense>
+      <SettingsContent />
+    </Suspense>
+  );
+}
 
-  // Deep link: /admin/settings?tab=passkeys
+function SettingsContent() {
+  const [tab, setTab] = useState<Tab>("configuration");
+  const requestedTab = useSearchParams().get("tab");
+
+  // Deep link (/admin/settings?tab=passkeys). Depends on the query string so
+  // a client-side link to a different tab works while already on this page.
   useEffect(() => {
-    const requested = new URLSearchParams(window.location.search).get("tab");
-    if (requested === "passkeys" || requested === "emails") setTab(requested);
-  }, []);
+    if (requestedTab === "passkeys" || requestedTab === "emails" || requestedTab === "configuration") {
+      setTab(requestedTab);
+    }
+  }, [requestedTab]);
   const [maxRegs, setMaxRegs] = useState<number>(MAX_REGISTRATIONS);
   const [savedMax, setSavedMax] = useState<number>(MAX_REGISTRATIONS);
   const [loading, setLoading] = useState(true);

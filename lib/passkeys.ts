@@ -43,12 +43,30 @@ function causeName(err: ErrorLike): string {
   return typeof err?.name === "string" ? err.name : "";
 }
 
-/** User dismissed the browser prompt, or we aborted it ourselves. Not worth an error message. */
-export function isPasskeyCancel(err: unknown): boolean {
+/** We aborted the request ourselves (newer request, unmount). Never worth a message. */
+export function isPasskeyAbort(err: unknown): boolean {
+  const e = err as ErrorLike;
+  return errorCode(e) === "ERROR_CEREMONY_ABORTED" || causeName(e) === "AbortError";
+}
+
+/**
+ * The browser refused the ceremony. Browsers deliberately use the same error
+ * for "user closed the sheet", "timed out" and "no passkey for this site on
+ * this device", so we can't tell them apart: show a neutral message.
+ */
+export function isPasskeyNotAllowed(err: unknown): boolean {
+  return causeName(err as ErrorLike) === "NotAllowedError";
+}
+
+/**
+ * Error came from the passkey ceremony or its verification (user picked a
+ * passkey, or the browser refused), as opposed to the network or project
+ * config. Safe to re-arm autofill after these without looping.
+ */
+export function isCeremonyOutcome(err: unknown): boolean {
   const e = err as ErrorLike;
   const code = errorCode(e);
-  const name = causeName(e);
-  return code === "ERROR_CEREMONY_ABORTED" || name === "NotAllowedError" || name === "AbortError";
+  return code.startsWith("webauthn_") || code.startsWith("ERROR_") || isPasskeyNotAllowed(e);
 }
 
 export function isChallengeExpired(err: unknown): boolean {
@@ -58,6 +76,11 @@ export function isChallengeExpired(err: unknown): boolean {
 /** Human-readable message for a failed passkey sign-in or registration. */
 export function passkeyErrorMessage(err: unknown, action: "sign-in" | "register"): string {
   const code = errorCode(err as ErrorLike);
+  if (isPasskeyNotAllowed(err)) {
+    return action === "sign-in"
+      ? "No passkey was used. Try again, or sign in with your password."
+      : "No passkey was created. Try again when you're ready.";
+  }
   switch (code) {
     case "passkey_disabled":
       return "Passkeys aren't turned on for this site yet.";
@@ -81,40 +104,41 @@ export function passkeyErrorMessage(err: unknown, action: "sign-in" | "register"
 
 // --- "Create a passkey" prompt snooze --------------------------------------
 
-const SNOOZE_KEY = "clcc-admin-passkey-prompt";
+// Keyed per user: check-in devices are shared between admins.
+const snoozeKey = (userId: string) => `clcc-admin-passkey-prompt:${userId}`;
 const SNOOZE_DAYS = 14;
 
 type SnoozeState = { until: number } | { never: true };
 
-function readSnooze(): SnoozeState | null {
+function readSnooze(userId: string): SnoozeState | null {
   try {
-    const raw = window.localStorage.getItem(SNOOZE_KEY);
+    const raw = window.localStorage.getItem(snoozeKey(userId));
     return raw ? (JSON.parse(raw) as SnoozeState) : null;
   } catch {
     return null;
   }
 }
 
-export function passkeyPromptSnoozed(): boolean {
-  const s = readSnooze();
+export function passkeyPromptSnoozed(userId: string): boolean {
+  const s = readSnooze(userId);
   if (!s) return false;
   if ("never" in s) return true;
   return typeof s.until === "number" && s.until > Date.now();
 }
 
-export function snoozePasskeyPrompt(forever = false): void {
+export function snoozePasskeyPrompt(userId: string, forever = false): void {
   const value: SnoozeState = forever
     ? { never: true }
     : { until: Date.now() + SNOOZE_DAYS * 24 * 60 * 60 * 1000 };
   try {
-    window.localStorage.setItem(SNOOZE_KEY, JSON.stringify(value));
+    window.localStorage.setItem(snoozeKey(userId), JSON.stringify(value));
   } catch {
     // Storage blocked: the prompt will just show again next time.
   }
 }
 
-export function clearPasskeyPromptSnooze(): void {
+export function clearPasskeyPromptSnooze(userId: string): void {
   try {
-    window.localStorage.removeItem(SNOOZE_KEY);
+    window.localStorage.removeItem(snoozeKey(userId));
   } catch {}
 }
