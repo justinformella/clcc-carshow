@@ -6,7 +6,7 @@ const SITE_URL = "https://crystallakecarshow.com";
 const GOOGLE_MAPS_URL =
   "https://www.google.com/maps/search/?api=1&query=Grant+Brink+Williams+Streets+Crystal+Lake+IL";
 
-function marketingHtmlShell(content: string, unsubscribeUrl: string): string {
+export function marketingHtmlShell(content: string, unsubscribeUrl: string): string {
   return `<!DOCTYPE html>
 <html>
 <head>
@@ -292,7 +292,7 @@ function registerNowHtml(unsubscribeUrl: string): string {
 }
 
 // Convert simple markdown to email-safe HTML
-function markdownToEmailHtml(text: string): string {
+export function markdownToEmailHtml(text: string): string {
   const blocks = text.split(/\n\n+/).map((b) => b.trim()).filter(Boolean);
   const pStyle = 'style="margin:0 0 16px; font-size:15px; color:#333; line-height:1.7;"';
   const liStyle = 'style="padding:3px 0; font-size:15px; color:#333; line-height:1.7;"';

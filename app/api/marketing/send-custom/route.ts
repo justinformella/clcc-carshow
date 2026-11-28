@@ -1,38 +1,8 @@
 import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/requireAdmin";
 import { createServerClient } from "@/lib/supabase-server";
-import { getResend } from "@/lib/resend";
 import { customMarketingEmailHtml } from "@/lib/marketing-email-templates";
-import crypto from "crypto";
-
-const FROM_EMAIL = "Crystal Lake Cars & Caffeine <info@crystallakecarshow.com>";
-const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || "https://crystallakecarshow.com";
-const HMAC_SECRET = process.env.UNSUBSCRIBE_HMAC_SECRET || "clcc-unsub-default-key";
-
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-function makeUnsubscribeUrl(email: string): string {
-  const sig = crypto.createHmac("sha256", HMAC_SECRET).update(email).digest("hex");
-  return `${SITE_URL}/api/unsubscribe?email=${encodeURIComponent(email)}&sig=${sig}`;
-}
-
-async function sendWithRetry(
-  params: { from: string; to: string; subject: string; html: string },
-  retries = 3
-): Promise<{ id?: string }> {
-  const resend = getResend();
-  const sendParams = { ...params };
-  for (let attempt = 0; attempt < retries; attempt++) {
-    const { data, error } = await resend.emails.send(sendParams);
-    if (!error) return { id: data?.id ?? undefined };
-    if (error.message.toLowerCase().includes("rate") && attempt < retries - 1) {
-      await wait((attempt + 1) * 1500);
-      continue;
-    }
-    throw new Error(error.message);
-  }
-  throw new Error("Max retries exceeded");
-}
+import { getSuppressedEmails, makeUnsubscribeUrl, normalizeEmail, sendMarketingEmail, wait } from "@/lib/marketing";
 
 export async function POST(request: Request) {
   const auth = await requireAdmin(request);
@@ -72,23 +42,33 @@ export async function POST(request: Request) {
     }
   }
 
-  if (recipients.length === 0) {
-    return NextResponse.json({ error: "No recipients selected" }, { status: 400 });
+  // Honour opt-outs for everyone (registrants and sponsors too, not just prospects).
+  let suppressed: Set<string>;
+  try {
+    suppressed = await getSuppressedEmails(supabase);
+  } catch (e) {
+    return NextResponse.json({ error: (e as Error).message }, { status: 503 });
+  }
+  const optedOut = recipients.filter((r) => suppressed.has(normalizeEmail(r.email))).length;
+  const toSend = recipients.filter((r) => !suppressed.has(normalizeEmail(r.email)));
+
+  if (toSend.length === 0) {
+    return NextResponse.json({ error: optedOut ? "Everyone selected has unsubscribed" : "No recipients selected" }, { status: 400 });
   }
 
   let sent = 0;
   let failed = 0;
 
-  for (const recipient of recipients) {
+  for (const recipient of toSend) {
     try {
       const unsubUrl = makeUnsubscribeUrl(recipient.email);
       const html = customMarketingEmailHtml(subject, body, cta_label || undefined, cta_url || undefined, unsubUrl);
 
-      const result = await sendWithRetry({
-        from: FROM_EMAIL,
+      const result = await sendMarketingEmail({
         to: recipient.email,
         subject,
         html,
+        unsubscribeFor: recipient.email,
       });
 
       if (recipient.prospectId) {
@@ -130,5 +110,5 @@ export async function POST(request: Request) {
     await wait(200);
   }
 
-  return NextResponse.json({ sent, failed });
+  return NextResponse.json({ sent, failed, skipped_unsubscribed: optedOut });
 }

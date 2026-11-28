@@ -63,6 +63,17 @@ export async function POST(request: NextRequest) {
         );
       }
 
+      // Early-bird code: consume it only now that payment has succeeded.
+      const promoCodeId = session.metadata?.promo_code_id;
+      if (promoCodeId) {
+        const { error: promoError } = await supabase
+          .from("promo_codes")
+          .update({ used: true, used_at: new Date().toISOString(), used_by_registration_id: registrationIds[0] })
+          .eq("id", promoCodeId)
+          .eq("used", false);
+        if (promoError) console.error("Failed to mark early-bird code used:", promoError);
+      }
+
       // Run image generation and emails after response (keeps function alive)
       after(async () => {
         for (const regId of registrationIds) {

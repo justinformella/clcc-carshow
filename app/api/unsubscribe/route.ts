@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { createServerClient } from "@/lib/supabase-server";
+import { escapeLike } from "@/lib/escapeLike";
 import crypto from "crypto";
-
-const HMAC_SECRET = process.env.UNSUBSCRIBE_HMAC_SECRET || "clcc-unsub-default-key";
+import { normalizeEmail, unsubscribeSignature } from "@/lib/marketing";
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
@@ -17,20 +17,25 @@ export async function GET(request: Request) {
   }
 
   // Verify HMAC signature
-  const expected = crypto.createHmac("sha256", HMAC_SECRET).update(email).digest("hex");
-  if (sig !== expected) {
+  const expected = Buffer.from(unsubscribeSignature(email), "utf8");
+  const provided = Buffer.from(sig, "utf8");
+  if (provided.length !== expected.length || !crypto.timingSafeEqual(provided, expected)) {
     return new NextResponse(unsubPage("Invalid unsubscribe link.", false), {
       status: 400,
       headers: { "Content-Type": "text/html" },
     });
   }
 
-  // Mark as unsubscribed
+  // Record the opt-out globally (registrants, sponsors and prospects alike),
+  // and keep flagging the prospect row for the existing prospect UI.
   const supabase = createServerClient();
+  const normalized = normalizeEmail(email);
   const { error } = await supabase
-    .from("marketing_prospects")
-    .update({ unsubscribed: true })
-    .eq("email", email.toLowerCase());
+    .from("email_suppressions")
+    .upsert({ email: normalized, reason: "unsubscribe", source: "unsubscribe link" }, { onConflict: "email", ignoreDuplicates: true });
+  if (!error) {
+    await supabase.from("marketing_prospects").update({ unsubscribed: true }).ilike("email", escapeLike(normalized));
+  }
 
   if (error) {
     console.error("[unsubscribe] Error:", error);

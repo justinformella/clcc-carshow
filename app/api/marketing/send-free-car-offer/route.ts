@@ -1,21 +1,9 @@
 import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/requireAdmin";
 import { createServerClient } from "@/lib/supabase-server";
-import { getResend } from "@/lib/resend";
 import { freeCarOfferEmail } from "@/lib/email-templates";
 import { getCurrentEvent } from "@/lib/events";
-import crypto from "crypto";
-
-const FROM_EMAIL = "Crystal Lake Cars & Caffeine <info@crystallakecarshow.com>";
-const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || "https://crystallakecarshow.com";
-
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-function generateCode(): string {
-  const chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-  const bytes = crypto.randomBytes(6);
-  return Array.from(bytes).map((b) => chars[b % chars.length]).join("");
-}
+import { generatePromoCode, getSuppressedEmails, makeUnsubscribeUrl, normalizeEmail, sendMarketingEmail, SITE_URL, wait } from "@/lib/marketing";
 
 export async function POST(request: Request) {
   const auth = await requireAdmin(request);
@@ -73,7 +61,16 @@ export async function POST(request: Request) {
     .eq("event_id", currentEvent.id);
 
   const existingEmails = new Set((existingCodes || []).map((c: { email: string }) => c.email.toLowerCase()));
-  const toSend = unique.filter((r) => !existingEmails.has(r.email.toLowerCase()));
+
+  let suppressed: Set<string>;
+  try {
+    suppressed = await getSuppressedEmails(supabase);
+  } catch (e) {
+    return NextResponse.json({ error: (e as Error).message }, { status: 503 });
+  }
+  const toSend = unique.filter(
+    (r) => !existingEmails.has(r.email.toLowerCase()) && !suppressed.has(normalizeEmail(r.email))
+  );
 
   if (toSend.length === 0) {
     return NextResponse.json({
@@ -83,13 +80,12 @@ export async function POST(request: Request) {
     });
   }
 
-  const resend = getResend();
   let sent = 0;
   let failed = 0;
 
   for (const reg of toSend) {
     try {
-      const code = generateCode();
+      const code = generatePromoCode();
 
       await supabase.from("promo_codes").insert({
         event_id: currentEvent.id,
@@ -99,16 +95,11 @@ export async function POST(request: Request) {
       });
 
       const registerUrl = `${SITE_URL}/register?promo=${code}`;
-      const { subject, html } = freeCarOfferEmail(reg.first_name, code, registerUrl, customSubject, customBody, currentEvent);
+      const { subject, html } = freeCarOfferEmail(
+        reg.first_name, code, registerUrl, customSubject, customBody, currentEvent, makeUnsubscribeUrl(reg.email)
+      );
 
-      const { error } = await resend.emails.send({
-        from: FROM_EMAIL,
-        to: reg.email,
-        subject,
-        html,
-      });
-
-      if (error) throw new Error(error.message);
+      await sendMarketingEmail({ to: reg.email, subject, html, unsubscribeFor: reg.email });
 
       await supabase
         .from("promo_codes")

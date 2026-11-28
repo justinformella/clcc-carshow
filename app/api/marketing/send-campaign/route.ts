@@ -1,40 +1,10 @@
 import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/requireAdmin";
 import { createServerClient } from "@/lib/supabase-server";
-import { getResend } from "@/lib/resend";
 import { getMarketingEmailHtml } from "@/lib/marketing-email-templates";
 import { MARKETING_TEMPLATES } from "@/types/database";
 import type { MarketingTemplateKey } from "@/types/database";
-import crypto from "crypto";
-
-const FROM_EMAIL = "Crystal Lake Cars & Caffeine <info@crystallakecarshow.com>";
-const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || "https://crystallakecarshow.com";
-const HMAC_SECRET = process.env.UNSUBSCRIBE_HMAC_SECRET || "clcc-unsub-default-key";
-
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-function makeUnsubscribeUrl(email: string): string {
-  const sig = crypto.createHmac("sha256", HMAC_SECRET).update(email).digest("hex");
-  return `${SITE_URL}/api/unsubscribe?email=${encodeURIComponent(email)}&sig=${sig}`;
-}
-
-async function sendWithRetry(
-  params: { from: string; to: string; subject: string; html: string },
-  retries = 3
-): Promise<{ id?: string }> {
-  const resend = getResend();
-  const sendParams = { ...params };
-  for (let attempt = 0; attempt < retries; attempt++) {
-    const { data, error } = await resend.emails.send(sendParams);
-    if (!error) return { id: data?.id ?? undefined };
-    if (error.message.toLowerCase().includes("rate") && attempt < retries - 1) {
-      await wait((attempt + 1) * 1500);
-      continue;
-    }
-    throw new Error(error.message);
-  }
-  throw new Error("Max retries exceeded");
-}
+import { getSuppressedEmails, makeUnsubscribeUrl, normalizeEmail, sendMarketingEmail, wait } from "@/lib/marketing";
 
 export async function POST(request: Request) {
   const auth = await requireAdmin(request);
@@ -61,23 +31,31 @@ export async function POST(request: Request) {
     .in("id", prospectIds)
     .eq("unsubscribed", false);
 
-  if (!prospects || prospects.length === 0) {
+  let suppressed: Set<string>;
+  try {
+    suppressed = await getSuppressedEmails(supabase);
+  } catch (e) {
+    return NextResponse.json({ error: (e as Error).message }, { status: 503 });
+  }
+  const eligible = (prospects || []).filter((p) => !suppressed.has(normalizeEmail(p.email)));
+
+  if (eligible.length === 0) {
     return NextResponse.json({ error: "No eligible prospects found" }, { status: 400 });
   }
 
   let sent = 0;
   let failed = 0;
 
-  for (const prospect of prospects) {
+  for (const prospect of eligible) {
     try {
       const unsubUrl = makeUnsubscribeUrl(prospect.email);
       const html = getMarketingEmailHtml(templateKey as MarketingTemplateKey, unsubUrl);
 
-      const result = await sendWithRetry({
-        from: FROM_EMAIL,
+      const result = await sendMarketingEmail({
         to: prospect.email,
         subject: template.subject,
         html,
+        unsubscribeFor: prospect.email,
       });
 
       // Log to marketing_sends

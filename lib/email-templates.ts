@@ -1,4 +1,5 @@
 import type { Registration, Sponsor, HelpRequest } from "@/types/database";
+import { escapeHtml } from "@/lib/escapeHtml";
 import { googleCalendarUrl, showDateLong, type ShowDateInfo } from "@/lib/showDates";
 
 // Always use production URL — emails should never link to localhost
@@ -744,7 +745,8 @@ export function freeCarOfferEmail(
   registerUrl: string,
   customSubject: string | undefined,
   customBody: string | undefined,
-  show: ShowDateInfo
+  show: ShowDateInfo,
+  unsubscribeUrl?: string
 ): { subject: string; html: string } {
   const emailSubject = customSubject || freeCarDefaultSubject(show.year);
 
@@ -759,7 +761,7 @@ export function freeCarOfferEmail(
   const content = `
     <h1 style="margin:0 0 16px; font-size:24px; color:#2c2c2c; text-align:center;">${emailSubject}</h1>
     <p style="margin:0 0 20px; font-size:15px; color:#333; line-height:1.6;">
-      Hi ${firstName},
+      Hi ${escapeHtml(firstName)},
     </p>
     ${bodyHtml}
 
@@ -807,6 +809,10 @@ export function freeCarOfferEmail(
       See you at the show,<br/>
       Crystal Lake Cars &amp; Caffeine Team
     </p>
+    ${unsubscribeUrl ? `
+    <p style="margin:24px 0 0; font-size:11px; color:#999; text-align:center;">
+      <a href="${unsubscribeUrl}" style="color:#999; text-decoration:underline;">Unsubscribe from future emails</a>
+    </p>` : ""}
   `;
 
   return {

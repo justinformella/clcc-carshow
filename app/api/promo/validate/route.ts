@@ -14,8 +14,8 @@ export async function POST(request: NextRequest) {
 
   const { data: promo, error } = await supabase
     .from("promo_codes")
-    .select("*")
-    .eq("code", code.toUpperCase().trim())
+    .select("code, email, used, kind, discount_cents, expires_at")
+    .eq("code", String(code).toUpperCase().trim())
     .eq("event_id", event.id)
     .maybeSingle();
 
@@ -27,9 +27,22 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ valid: false, error: "This code has already been used" });
   }
 
-  if (promo.email.toLowerCase() !== email.toLowerCase().trim()) {
+  if (promo.email.toLowerCase() !== String(email).toLowerCase().trim()) {
     return NextResponse.json({ valid: false, error: "This code is not associated with your email address" });
   }
 
-  return NextResponse.json({ valid: true, code: promo.code });
+  if (promo.kind === "early_bird") {
+    if (promo.expires_at && Date.now() > new Date(promo.expires_at).getTime()) {
+      return NextResponse.json({ valid: false, error: "This early-bird code has expired" });
+    }
+    return NextResponse.json({
+      valid: true,
+      code: promo.code,
+      kind: "early_bird",
+      discount_cents: promo.discount_cents,
+      expires_at: promo.expires_at,
+    });
+  }
+
+  return NextResponse.json({ valid: true, code: promo.code, kind: "free_car" });
 }

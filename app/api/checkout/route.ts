@@ -152,10 +152,13 @@ export async function POST(request: NextRequest) {
 
     // Validate promo code if provided
     let validPromo: { id: string; code: string; email: string } | null = null;
+    // Early-bird codes take a discount off one car and still go through Stripe;
+    // the code is marked used by the webhook once payment succeeds.
+    let earlyBird: { id: string; discountCents: number } | null = null;
     if (promoCode) {
       const { data: promo } = await supabase
         .from("promo_codes")
-        .select("id, code, email, used")
+        .select("id, code, email, used, kind, discount_cents, expires_at")
         .eq("code", promoCode)
         .eq("event_id", event.id)
         .maybeSingle();
@@ -169,17 +172,26 @@ export async function POST(request: NextRequest) {
       if (promo.email.toLowerCase() !== email.toLowerCase().trim()) {
         return NextResponse.json({ error: "This promo code is not associated with your email address." }, { status: 400 });
       }
-      if (vehicles.length > 1) {
-        return NextResponse.json({ error: "Promo codes can only be used for a single vehicle." }, { status: 400 });
+      if (promo.kind === "early_bird") {
+        if (promo.expires_at && Date.now() > new Date(promo.expires_at).getTime()) {
+          return NextResponse.json({ error: "This early-bird code has expired." }, { status: 400 });
+        }
+        const discount = Math.min(Number(promo.discount_cents) || 0, priceCents - 100);
+        if (discount > 0) earlyBird = { id: promo.id, discountCents: discount };
+      } else {
+        if (vehicles.length > 1) {
+          return NextResponse.json({ error: "Promo codes can only be used for a single vehicle." }, { status: 400 });
+        }
+        validPromo = promo;
       }
-      validPromo = promo;
     }
 
     // Build rows to insert — donation stored on first row only
     const rows = vehicles.map((v, index) => ({
       event_id: event.id,
-      // record what this show charges (the column default is a fixed 3000)
-      amount_paid: priceCents,
+      // record what this show charges (the column default is a fixed 3000);
+      // an early-bird discount applies to the first car only
+      amount_paid: index === 0 && earlyBird ? priceCents - earlyBird.discountCents : priceCents,
       first_name,
       last_name,
       email,
@@ -293,17 +305,20 @@ export async function POST(request: NextRequest) {
         unit_amount: number;
       };
       quantity: number;
-    }> = registrations.map((reg) => ({
-      price_data: {
-        currency: "usd",
-        product_data: {
-          name: "CLCC Car Show Registration",
-          description: `${reg.vehicle_year} ${reg.vehicle_make} ${reg.vehicle_model}`,
+    }> = registrations.map((reg, index) => {
+      const discount = index === 0 && earlyBird ? earlyBird.discountCents : 0;
+      return {
+        price_data: {
+          currency: "usd",
+          product_data: {
+            name: discount ? "CLCC Car Show Registration (returning early-bird)" : "CLCC Car Show Registration",
+            description: `${reg.vehicle_year} ${reg.vehicle_make} ${reg.vehicle_model}`,
+          },
+          unit_amount: priceCents - discount,
         },
-        unit_amount: priceCents,
-      },
-      quantity: 1,
-    }));
+        quantity: 1,
+      };
+    });
 
     // Add donation as a separate line item
     if (donationCents > 0) {
@@ -332,6 +347,7 @@ export async function POST(request: NextRequest) {
         registration_ids: registrations.map((r) => r.id).join(","),
         event_id: event.id,
         donation_cents: String(donationCents),
+        ...(earlyBird ? { promo_code_id: earlyBird.id } : {}),
       },
       ...(connectedAccountId && {
         payment_intent_data: {

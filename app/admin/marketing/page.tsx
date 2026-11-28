@@ -4,6 +4,7 @@ import { useEffect, useState, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase";
 import { useAdminEvent } from "@/components/admin/AdminEventContext";
+import ReturningCampaigns from "@/components/admin/marketing/ReturningCampaigns";
 import type { AdCampaign, MarketingProspect, MarketingSend } from "@/types/database";
 import { customMarketingEmailHtml } from "@/lib/marketing-email-templates";
 import { freeCarOfferEmail, freeCarDefaultSubject, FREE_CAR_DEFAULT_BODY } from "@/lib/email-templates";
@@ -76,7 +77,7 @@ function TabButton({ label, active, onClick }: { label: string; active: boolean;
 // EMAIL OUTREACH TAB
 // ════════════════════════════════════════════════════════════
 
-type EmailSubTab = "compose" | "free-car" | "import";
+type EmailSubTab = "returning" | "compose" | "free-car" | "import";
 
 function EmailOutreachTab() {
   const [subTab, setSubTab] = useState<EmailSubTab>("compose");
@@ -86,6 +87,7 @@ function EmailOutreachTab() {
       {/* Subtabs */}
       <div style={{ display: "flex", gap: 0, marginBottom: "1.5rem", borderBottom: "2px solid #eee" }}>
         {([
+          { key: "returning" as const, label: "Returning" },
           { key: "compose" as const, label: "Compose Email" },
           { key: "free-car" as const, label: "Free Car Promo" },
           { key: "import" as const, label: "Import Prospects" },
@@ -112,6 +114,7 @@ function EmailOutreachTab() {
         ))}
       </div>
 
+      {subTab === "returning" && <ReturningCampaigns />}
       {subTab === "compose" && <ComposeEmailSubTab />}
       {subTab === "free-car" && <FreeCarPromoSection />}
       {subTab === "import" && <ImportProspectsSubTab />}

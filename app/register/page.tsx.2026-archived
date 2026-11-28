@@ -43,6 +43,8 @@ function RegisterContent() {
   const promoFromUrl = searchParams.get("promo") || "";
   const [promoCode, setPromoCode] = useState(promoFromUrl);
   const [promoValidated, setPromoValidated] = useState(false);
+  // null = free-car code (registration comped); a number = early-bird discount in cents
+  const [promoDiscount, setPromoDiscount] = useState<number | null>(null);
   const [promoError, setPromoError] = useState("");
   const [validatingPromo, setValidatingPromo] = useState(false);
 
@@ -112,9 +114,12 @@ function RegisterContent() {
     vehicles.length < MAX_VEHICLES_PER_CHECKOUT &&
     (spotsRemaining === null || vehicles.length < spotsRemaining);
 
-  const regCents = promoValidated ? 0 : vehicles.length * REGISTRATION_PRICE_CENTS;
-  const totalCents = regCents + (promoValidated ? 0 : donationCents);
-  const totalDisplay = promoValidated ? "$0.00 (Free)" : `$${totalCents / 100}`;
+  const isFreePromo = promoValidated && promoDiscount === null;
+  // Early-bird discount applies to one car (never more than the fee itself)
+  const earlyBirdCents = promoValidated && promoDiscount ? Math.min(promoDiscount, REGISTRATION_PRICE_CENTS) : 0;
+  const regCents = isFreePromo ? 0 : vehicles.length * REGISTRATION_PRICE_CENTS - earlyBirdCents;
+  const totalCents = regCents + (isFreePromo ? 0 : donationCents);
+  const totalDisplay = isFreePromo ? "$0.00 (Free)" : `$${(totalCents / 100).toFixed(totalCents % 100 ? 2 : 0)}`;
 
   const validatePromo = async () => {
     if (!promoCode || !owner.email) {
@@ -133,12 +138,15 @@ function RegisterContent() {
       if (data.valid) {
         setPromoValidated(true);
         setPromoError("");
-        // Trim to single vehicle when promo is applied
-        if (vehicles.length > 1) {
+        const discount = data.kind === "early_bird" ? Number(data.discount_cents) || 0 : null;
+        setPromoDiscount(discount);
+        // Free-car codes cover a single vehicle
+        if (discount === null && vehicles.length > 1) {
           setVehicles([vehicles[0]]);
         }
       } else {
         setPromoValidated(false);
+        setPromoDiscount(null);
         setPromoError(data.error || "Invalid code");
       }
     } catch {
@@ -164,7 +172,7 @@ function RegisterContent() {
             ...v,
             vehicle_year: parseInt(v.vehicle_year),
           })),
-          donation_cents: promoValidated ? 0 : donationCents,
+          donation_cents: isFreePromo ? 0 : donationCents,
           promo_code: promoValidated ? promoCode : null,
           utm_source: utmRef.current.utm_source || undefined,
           utm_medium: utmRef.current.utm_medium || undefined,
@@ -599,7 +607,7 @@ function RegisterContent() {
                 ))}
 
                 {/* Add Vehicle Button */}
-                {canAddMore && !promoValidated && !isWalkin && (
+                {canAddMore && !isFreePromo && !isWalkin && (
                   <button
                     type="button"
                     onClick={addVehicle}
@@ -622,14 +630,18 @@ function RegisterContent() {
                 {/* Promo Code */}
                 {!isWalkin && <div style={{ marginTop: "2rem", marginBottom: "1.5rem", padding: "1.25rem", background: promoValidated ? "#e8f5e9" : "#f8f5f0", border: promoValidated ? "2px solid #2e7d32" : "1px solid #e0e0e0" }}>
                   <p style={{ fontSize: "0.9rem", fontWeight: 600, color: promoValidated ? "#2e7d32" : "var(--charcoal)", marginBottom: promoValidated ? "0" : "0.75rem" }}>
-                    {promoValidated ? "\u2713 Promo code applied \u2014 free registration!" : "Have a promo code?"}
+                    {!promoValidated
+                      ? "Have a promo code?"
+                      : isFreePromo
+                        ? "\u2713 Promo code applied \u2014 free registration!"
+                        : `\u2713 Returning early-bird applied \u2014 $${earlyBirdCents / 100} off`}
                   </p>
                   {!promoValidated && (
                     <div style={{ display: "flex", gap: "0.5rem", alignItems: "stretch", flexWrap: "wrap" }}>
                       <input
                         type="text"
                         value={promoCode}
-                        onChange={(e) => { setPromoCode(e.target.value.toUpperCase()); setPromoError(""); setPromoValidated(false); }}
+                        onChange={(e) => { setPromoCode(e.target.value.toUpperCase()); setPromoError(""); setPromoValidated(false); setPromoDiscount(null); }}
                         placeholder="Enter code"
                         style={{ flex: 1, minWidth: "180px", padding: "0.6rem 1rem", border: promoError ? "1px solid #c62828" : "1px solid #ddd", fontSize: "1rem", fontFamily: "'Inter', sans-serif", letterSpacing: "0.1em", textTransform: "uppercase" }}
                       />
@@ -665,18 +677,18 @@ function RegisterContent() {
                       marginBottom: "0.5rem",
                     }}
                   >
-                    {promoValidated ? "Registration Fee" : donationCents > 0 ? "Total" : "Registration Fee"}
+                    {isFreePromo ? "Registration Fee" : donationCents > 0 || earlyBirdCents > 0 ? "Total" : "Registration Fee"}
                   </p>
                   <p
                     style={{
                       fontFamily: "'Playfair Display', serif",
                       fontSize: "2.5rem",
-                      color: promoValidated ? "#2e7d32" : "var(--charcoal)",
+                      color: isFreePromo ? "#2e7d32" : "var(--charcoal)",
                     }}
                   >
                     {totalDisplay}
                   </p>
-                  {promoValidated ? (
+                  {isFreePromo ? (
                     <p
                       style={{
                         fontSize: "0.9rem",
@@ -687,7 +699,7 @@ function RegisterContent() {
                     >
                       Free with promo code
                     </p>
-                  ) : (vehicles.length > 1 || donationCents > 0) && (
+                  ) : (vehicles.length > 1 || donationCents > 0 || earlyBirdCents > 0) && (
                     <div
                       style={{
                         fontSize: "0.9rem",
@@ -701,6 +713,9 @@ function RegisterContent() {
                         </span>
                       ) : (
                         <span>Registration: {REGISTRATION_PRICE_DISPLAY}</span>
+                      )}
+                      {earlyBirdCents > 0 && (
+                        <span> &minus; ${earlyBirdCents / 100} early-bird</span>
                       )}
                       {donationCents > 0 && (
                         <span> + ${donationCents / 100} donation</span>
@@ -720,7 +735,7 @@ function RegisterContent() {
                 </div>
 
                 {/* Donation Section */}
-                {!promoValidated && (
+                {!isFreePromo && (
                 <div
                   style={{
                     marginTop: "1.5rem",
@@ -868,7 +883,7 @@ function RegisterContent() {
                     cursor: submitting ? "not-allowed" : "pointer",
                   }}
                 >
-                  {submitting ? "Processing..." : promoValidated ? "Complete Registration" : "Proceed to Payment"}
+                  {submitting ? "Processing..." : isFreePromo ? "Complete Registration" : "Proceed to Payment"}
                 </button>
               </div>
             </form>
