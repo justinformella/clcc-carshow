@@ -17,14 +17,17 @@ import {
 type Audience = "registrant" | "sponsor";
 type Status = "eligible" | "already_registered" | "renewed" | "unsubscribed" | "no_email" | "sent" | "failed";
 
+type SendHistory = { wave: string; status: "sent" | "failed"; at: string };
+
 type RegistrantRow = {
   email: string;
   firstName: string;
   lastName: string;
   car: string;
   carsLastYear: number;
+  /** Base status (not wave-specific); see statusFor(). */
   status: Status;
-  sentAt: string | null;
+  history: SendHistory[];
 };
 
 type SponsorRow = {
@@ -35,10 +38,19 @@ type SponsorRow = {
   lastLevel: string;
   priceCents: number;
   status: Status;
-  sentAt: string | null;
+  history: SendHistory[];
 };
 
-type Wave = { wave: string; sent: number; failed: number; lastSentAt: string };
+type Wave = {
+  wave: string;
+  sent: number;
+  failed: number;
+  firstSentAt: string | null;
+  lastSentAt: string | null;
+  subject: string | null;
+  body: string | null;
+  offer: { discount_cents: number; deadline: string } | null;
+};
 
 type ApiEvent = {
   id: string;
@@ -49,6 +61,7 @@ type ApiEvent = {
 };
 
 type LoadResult = {
+  audience: Audience;
   event: ApiEvent;
   previousYear: number | null;
   waves: Wave[];
@@ -65,7 +78,29 @@ const STATUS_LABEL: Record<Status, { label: string; color: string; bg: string }>
   no_email: { label: "No email", color: "#8a6d00", bg: "#fff8e1" },
 };
 
-const WAVE_SUGGESTIONS = ["invite", "reminder-1", "reminder-2", "last-call"];
+/** "invite" -> "Invite", "reminder-2" -> "Reminder 2". */
+function waveLabel(wave: string): string {
+  const words = wave.replace(/-/g, " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/** Name for the next follow-up: invite, then reminder-1, reminder-2, ... */
+function nextWaveName(existing: string[]): string {
+  if (!existing.includes("invite")) return "invite";
+  let n = 1;
+  while (existing.includes(`reminder-${n}`)) n++;
+  return `reminder-${n}`;
+}
+
+const shortDate = (iso: string) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+
+/** A person's status for one wave: their base status, or whether this wave reached them. */
+function statusFor(r: RegistrantRow | SponsorRow, wave: string | null): Status {
+  if (r.status !== "eligible" || !wave) return r.status;
+  return r.history.find((h) => h.wave === wave)?.status ?? "eligible";
+}
+
+const canSendStatus = (s: Status) => s === "eligible" || s === "failed";
 
 const rowKey = (r: RegistrantRow | SponsorRow) => ("sponsorId" in r ? r.sponsorId : r.email.toLowerCase());
 
@@ -77,8 +112,9 @@ function defaultDeadline(eventDate: string): string {
 export default function ReturningCampaigns() {
   const { readOnly } = useAdminEvent();
   const [audience, setAudience] = useState<Audience>("registrant");
-  const [wave, setWave] = useState("invite");
-  const [waveInput, setWaveInput] = useState("invite");
+  const [wave, setWave] = useState<string | null>(null);
+  // An unsent wave being composed (a new follow-up); becomes a real wave once sent.
+  const [draftWave, setDraftWave] = useState<string | null>(null);
   const [data, setData] = useState<LoadResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -95,47 +131,103 @@ export default function ReturningCampaigns() {
   const [progress, setProgress] = useState<{ sent: number; failed: number; total: number } | null>(null);
   const [confirming, setConfirming] = useState(false);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  // `${audience}:${wave}` whose content is in the composer, so reloads don't clobber edits.
+  const contentFor = useRef("");
 
-  const load = useCallback(async (aud: Audience, w: string) => {
+  const load = useCallback(async (aud: Audience) => {
     setLoading(true);
     setLoadError(null);
     try {
-      const res = await fetch(`/api/marketing/returning?audience=${aud}&wave=${encodeURIComponent(w)}`);
+      const res = await fetch(`/api/marketing/returning?audience=${aud}`);
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Couldn't load");
       setData(json);
-      setSelected(new Set((json.rows as (RegistrantRow | SponsorRow)[]).filter((r) => r.status === "eligible" || r.status === "failed").map(rowKey)));
-      if (aud === "registrant" && !deadline) setDeadline(defaultDeadline(json.event.event_date));
     } catch (e) {
       setLoadError((e as Error).message);
     } finally {
       setLoading(false);
     }
-  }, [deadline]);
+  }, []);
 
   useEffect(() => {
-    load(audience, wave);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [audience, wave]);
+    load(audience);
+  }, [audience, load]);
 
   const switchAudience = (aud: Audience) => {
     if (aud === audience) return;
     setAudience(aud);
-    setSubject(aud === "registrant" ? DEFAULT_REGISTRANT_SUBJECT : DEFAULT_SPONSOR_SUBJECT);
-    setBody(aud === "registrant" ? DEFAULT_REGISTRANT_BODY : DEFAULT_SPONSOR_BODY);
+    setData(null);
+    setWave(null);
+    setDraftWave(null);
     setNotice(null);
     setConfirming(false);
   };
 
-  const rows = useMemo(() => data?.rows ?? [], [data]);
+  const current = data && data.audience === audience ? data : null;
+  const rows = useMemo(() => current?.rows ?? [], [current]);
+  const waves = useMemo(() => current?.waves ?? [], [current]);
+  const sentWaveNames = useMemo(() => waves.map((w) => w.wave), [waves]);
+  const selectedWave = waves.find((w) => w.wave === wave) ?? null;
+  const isDraft = !!wave && !selectedWave;
+
+  // Pick a wave once the audience loads: the latest one sent, or a first "invite" draft.
+  useEffect(() => {
+    if (!current) return;
+    if (wave && (sentWaveNames.includes(wave) || wave === draftWave)) return;
+    if (sentWaveNames.length) {
+      setWave(sentWaveNames[sentWaveNames.length - 1]);
+    } else {
+      setDraftWave("invite");
+      setWave("invite");
+    }
+  }, [current, sentWaveNames, wave, draftWave]);
+
+  // Fill the composer when a different wave is opened: its own saved content, or
+  // (for a new follow-up) the latest wave's content, or the defaults.
+  useEffect(() => {
+    if (!current || !wave) return;
+    const k = `${audience}:${wave}`;
+    if (contentFor.current === k) return;
+    contentFor.current = k;
+    const own = current.waves.find((w) => w.wave === wave);
+    const latest = [...current.waves].reverse().find((w) => w.subject);
+    // A sent wave shows its own content; only a new draft borrows the latest wave's.
+    const src = own ? (own.subject ? own : null) : latest ?? null;
+    setSubject(src?.subject ?? (audience === "registrant" ? DEFAULT_REGISTRANT_SUBJECT : DEFAULT_SPONSOR_SUBJECT));
+    setBody(src?.body ?? (audience === "registrant" ? DEFAULT_REGISTRANT_BODY : DEFAULT_SPONSOR_BODY));
+    if (audience === "registrant") {
+      if (src?.offer) {
+        setOfferOn(true);
+        setDiscountDollars(String(src.offer.discount_cents / 100));
+        setDeadline(src.offer.deadline);
+      } else {
+        setOfferOn(!src);
+        setDiscountDollars("10");
+        setDeadline(defaultDeadline(current.event.event_date));
+      }
+    }
+    setConfirming(false);
+  }, [current, wave, audience]);
+
+  // Select everyone who can get this wave whenever the wave or the data changes.
+  useEffect(() => {
+    setSelected(new Set(rows.filter((r) => canSendStatus(statusFor(r, wave))).map(rowKey)));
+  }, [rows, wave]);
+
   const counts = useMemo(() => {
     const c: Partial<Record<Status, number>> = {};
-    for (const r of rows) c[r.status] = (c[r.status] || 0) + 1;
+    for (const r of rows) {
+      const st = statusFor(r, wave);
+      c[st] = (c[st] || 0) + 1;
+    }
     return c;
-  }, [rows]);
+  }, [rows, wave]);
 
-  const sendable = rows.filter((r) => (r.status === "eligible" || r.status === "failed") && selected.has(rowKey(r)));
-  const event = data?.event;
+  /** People who could still get a wave (haven't received it, aren't registered/renewed/unsubscribed). */
+  const remainingFor = (w: string) => rows.filter((r) => canSendStatus(statusFor(r, w))).length;
+
+  const sendable = rows.filter((r) => canSendStatus(statusFor(r, wave)) && selected.has(rowKey(r)));
+  const event = current?.event;
   const priceCents = event?.registration_price_cents ?? 3000;
   const discountCents = Math.round(Number(discountDollars) * 100) || 0;
 
@@ -147,7 +239,7 @@ export default function ReturningCampaigns() {
   // Live preview using the first person who'd actually get it.
   const previewHtml = useMemo(() => {
     if (!event) return "";
-    const sample = rows.find((r) => r.status === "eligible") ?? rows[0];
+    const sample = rows.find((r) => statusFor(r, wave) === "eligible") ?? rows[0];
     if (audience === "registrant") {
       const r = sample as RegistrantRow | undefined;
       return returningRegistrantEmail({
@@ -175,7 +267,7 @@ export default function ReturningCampaigns() {
       payUrl: "#",
       unsubscribeUrl: "#",
     }).html;
-  }, [audience, rows, event, subject, body, offerOn, discountCents, deadline]);
+  }, [audience, rows, wave, event, subject, body, offerOn, discountCents, deadline]);
 
   useEffect(() => {
     const doc = iframeRef.current?.contentDocument;
@@ -190,7 +282,7 @@ export default function ReturningCampaigns() {
     const res = await fetch("/api/marketing/returning", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ audience, wave, subject, body, offer: offerPayload, ...extra }),
+      body: JSON.stringify({ audience, wave: wave ?? "invite", subject, body, offer: offerPayload, ...extra }),
     });
     const json = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(json.error || "Request failed");
@@ -236,17 +328,25 @@ export default function ReturningCampaigns() {
     } finally {
       setBusy(null);
       setProgress(null);
-      load(audience, wave);
+      load(audience);
     }
   };
 
-  const applyWave = () => {
-    const w = waveInput.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
-    if (!w) return;
-    setWaveInput(w);
+  const openWave = (w: string) => {
+    if (w === wave || busy) return;
     setWave(w);
+    setNotice(null);
     setConfirming(false);
   };
+
+  const startFollowUp = () => {
+    const name = nextWaveName([...sentWaveNames, ...(draftWave ? [draftWave] : [])]);
+    setDraftWave(name);
+    openWave(name);
+  };
+
+  // Only one unsent draft at a time.
+  const hasOpenDraft = !!draftWave && !sentWaveNames.includes(draftWave);
 
   const toggle = (key: string) => {
     setSelected((prev) => {
@@ -261,7 +361,8 @@ export default function ReturningCampaigns() {
     audience === "registrant" && offerOn && (discountCents < 100 || discountCents >= priceCents || !deadline || deadline >= (event?.event_date ?? ""));
 
   const placeholders = audience === "registrant" ? REGISTRANT_PLACEHOLDERS : SPONSOR_PLACEHOLDERS;
-  const lastYear = data?.previousYear ?? (event ? event.year - 1 : null);
+  const lastYear = current?.previousYear ?? (event ? event.year - 1 : null);
+  const tabs = [...sentWaveNames, ...(hasOpenDraft && draftWave ? [draftWave] : [])];
 
   return (
     <div>
@@ -296,35 +397,70 @@ export default function ReturningCampaigns() {
 
       {loadError && <Banner kind="error" text={loadError} />}
 
-      {/* Wave */}
+      {/* Waves */}
       <Card>
-        <div style={{ display: "flex", gap: "0.75rem", alignItems: "flex-end", flexWrap: "wrap" }}>
-          <label style={{ fontSize: "0.75rem", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.06em", color: "var(--text-light)" }}>
-            Email wave
-            <div style={{ display: "flex", gap: "0.5rem", marginTop: "0.35rem" }}>
-              <input
-                list="returning-waves"
-                value={waveInput}
-                onChange={(e) => setWaveInput(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && applyWave()}
-                style={inputStyle({ width: 200 })}
-              />
-              <datalist id="returning-waves">
-                {[...new Set([...WAVE_SUGGESTIONS, ...(data?.waves ?? []).map((w) => w.wave)])].map((w) => (
-                  <option key={w} value={w} />
-                ))}
-              </datalist>
-              <button type="button" onClick={applyWave} style={secondaryButton}>Load</button>
-            </div>
-          </label>
-          <p style={{ fontSize: "0.8rem", color: "var(--text-light)", margin: 0, flex: 1, minWidth: 240 }}>
-            Each person gets at most one email per wave. Use a new wave (like <code>reminder-1</code>) to follow up with people who still haven&apos;t {audience === "registrant" ? "registered" : "renewed"}.
-          </p>
+        <p style={{ ...labelStyle, marginBottom: "0.6rem" }}>Email waves</p>
+        <div role="tablist" aria-label="Email waves" style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "stretch" }}>
+          {tabs.map((name) => {
+            const w = waves.find((x) => x.wave === name);
+            const active = name === wave;
+            const left = current ? remainingFor(name) : 0;
+            return (
+              <button
+                key={name}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => openWave(name)}
+                disabled={!!busy}
+                style={{
+                  textAlign: "left",
+                  padding: "0.6rem 0.9rem",
+                  minWidth: 150,
+                  border: active ? "2px solid var(--gold)" : "1px solid #ddd",
+                  background: active ? "#fffaf0" : "#fff",
+                  color: "var(--charcoal)",
+                  cursor: busy ? "default" : "pointer",
+                }}
+              >
+                <span style={{ display: "flex", justifyContent: "space-between", gap: "0.5rem", fontSize: "0.85rem", fontWeight: 700 }}>
+                  {waveLabel(name)}
+                  {!w && <span style={{ fontSize: "0.65rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.06em", color: "#8a6d00" }}>● Draft</span>}
+                </span>
+                <span style={{ display: "block", fontSize: "0.72rem", color: "var(--text-light)", marginTop: "0.2rem" }}>
+                  {w
+                    ? `${w.sent} sent${w.firstSentAt ? ` · ${shortDate(w.firstSentAt)}` : ""}${w.failed ? ` · ${w.failed} failed` : ""}`
+                    : `${left} to email`}
+                </span>
+              </button>
+            );
+          })}
+          {!hasOpenDraft && sentWaveNames.length > 0 && (
+            <button
+              type="button"
+              onClick={startFollowUp}
+              disabled={!!busy || readOnly}
+              style={{ padding: "0.6rem 0.9rem", border: "1px dashed #bbb", background: "#fff", color: "var(--charcoal)", fontSize: "0.8rem", fontWeight: 600, cursor: "pointer" }}
+            >
+              + Follow-up
+            </button>
+          )}
         </div>
-        {data && data.waves.length > 0 && (
-          <p style={{ fontSize: "0.8rem", color: "var(--text-light)", margin: "0.75rem 0 0" }}>
-            Sent so far:{" "}
-            {data.waves.map((w) => `${w.wave} (${w.sent}${w.failed ? `, ${w.failed} failed` : ""}, ${new Date(w.lastSentAt).toLocaleDateString()})`).join(" · ")}
+        {wave && (
+          <p style={{ fontSize: "0.8rem", color: "var(--text-light)", margin: "0.75rem 0 0", lineHeight: 1.6 }}>
+            {isDraft
+              ? sentWaveNames.length
+                ? `A follow-up to people who still haven't ${audience === "registrant" ? "registered" : "renewed"}. It starts from the last wave's message; edit it below. Nobody gets the same wave twice.`
+                : "Your first email to this group. Later you can add follow-ups for people who still haven't " + (audience === "registrant" ? "registered." : "renewed.")
+              : selectedWave && (() => {
+                  const left = remainingFor(selectedWave.wave);
+                  const when = selectedWave.lastSentAt ? ` (last sent ${shortDate(selectedWave.lastSentAt)})` : "";
+                  return `${waveLabel(selectedWave.wave)} went to ${selectedWave.sent} ${selectedWave.sent === 1 ? "person" : "people"}${when}. ` +
+                    (left
+                      ? `${left} ${left === 1 ? "person hasn't" : "people haven't"} received it yet${selectedWave.failed ? ", including failed sends" : ""}. Send it to them below; edits only affect what they get.`
+                      : "Everyone eligible has received it.") +
+                    (selectedWave.subject ? "" : " (This wave was sent before messages were saved, so the composer shows the default message.)");
+                })()}
           </p>
         )}
       </Card>
@@ -414,7 +550,9 @@ export default function ReturningCampaigns() {
                 disabled={readOnly || !!busy || sendable.length === 0 || !subject.trim() || !body.trim() || offerInvalid}
                 style={primaryButton(readOnly || !!busy || sendable.length === 0 || offerInvalid)}
               >
-                Send to {sendable.length} {sendable.length === 1 ? "person" : "people"}
+                {isDraft
+                  ? `Send to ${sendable.length} ${sendable.length === 1 ? "person" : "people"}`
+                  : `Send to ${sendable.length} who missed it`}
               </button>
             ) : (
               <>
@@ -443,7 +581,7 @@ export default function ReturningCampaigns() {
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem", marginBottom: "0.75rem" }}>
           <p style={{ ...labelStyle, margin: 0 }}>Recipients</p>
           <div style={{ display: "flex", gap: "0.5rem" }}>
-            <button type="button" style={secondaryButton} onClick={() => setSelected(new Set(rows.filter((r) => r.status === "eligible" || r.status === "failed").map(rowKey)))}>Select all ready</button>
+            <button type="button" style={secondaryButton} onClick={() => setSelected(new Set(rows.filter((r) => canSendStatus(statusFor(r, wave))).map(rowKey)))}>Select all ready</button>
             <button type="button" style={secondaryButton} onClick={() => setSelected(new Set())}>Clear</button>
           </div>
         </div>
@@ -460,14 +598,16 @@ export default function ReturningCampaigns() {
                   <th style={th}>{audience === "registrant" ? "Name" : "Company"}</th>
                   <th style={th}>Email</th>
                   <th style={th}>{audience === "registrant" ? `Car (${lastYear ?? ""})` : `${lastYear ?? ""} level`}</th>
-                  <th style={th}>Status</th>
+                  <th style={th}>{wave ? waveLabel(wave) : "Status"}</th>
+                  <th style={th}>Emailed</th>
                 </tr>
               </thead>
               <tbody>
                 {rows.map((r) => {
                   const key = rowKey(r);
-                  const canSend = r.status === "eligible" || r.status === "failed";
-                  const st = STATUS_LABEL[r.status];
+                  const status = statusFor(r, wave);
+                  const canSend = canSendStatus(status);
+                  const st = STATUS_LABEL[status];
                   return (
                     <tr key={key} style={{ borderTop: "1px solid #f0f0f0", opacity: canSend ? 1 : 0.6 }}>
                       <td style={td}>
@@ -490,8 +630,18 @@ export default function ReturningCampaigns() {
                       <td style={td}>
                         <span style={{ fontSize: "0.72rem", fontWeight: 600, padding: "0.15rem 0.5rem", color: st.color, background: st.bg, whiteSpace: "nowrap" }}>
                           {st.label}
-                          {r.sentAt && r.status === "sent" ? ` ${new Date(r.sentAt).toLocaleDateString()}` : ""}
                         </span>
+                      </td>
+                      <td style={{ ...td, whiteSpace: "nowrap", fontSize: "0.78rem", color: "var(--text-light)" }}>
+                        {r.history.length === 0
+                          ? "—"
+                          : r.history.map((h, i) => (
+                              <span key={h.wave} style={{ color: h.status === "failed" ? "#b71c1c" : undefined }}>
+                                {i > 0 && ", "}
+                                {waveLabel(h.wave)} {shortDate(h.at)}
+                                {h.status === "failed" ? " (failed)" : ""}
+                              </span>
+                            ))}
                       </td>
                     </tr>
                   );

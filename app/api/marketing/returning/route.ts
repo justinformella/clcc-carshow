@@ -16,6 +16,7 @@ import {
   loadRegistrantAudience,
   loadSponsorAudience,
   parseWave,
+  saveWaveContent,
   wavesFor,
   type Audience,
   type RegistrantRow,
@@ -36,7 +37,7 @@ function parseAudience(raw: unknown): Audience | null {
   return raw === "registrant" || raw === "sponsor" ? raw : null;
 }
 
-// --- GET: audience + waves -----------------------------------------------------
+// --- GET: audience, every wave, and each person's send history -------------------
 
 export async function GET(request: Request) {
   const auth = await requireAdmin(request);
@@ -44,9 +45,8 @@ export async function GET(request: Request) {
 
   const url = new URL(request.url);
   const audience = parseAudience(url.searchParams.get("audience"));
-  const wave = parseWave(url.searchParams.get("wave") || "invite");
-  if (!audience || !wave) {
-    return NextResponse.json({ error: "Invalid audience or wave" }, { status: 400 });
+  if (!audience) {
+    return NextResponse.json({ error: "Invalid audience" }, { status: 400 });
   }
 
   try {
@@ -54,12 +54,13 @@ export async function GET(request: Request) {
     const event = await getCurrentEvent(supabase);
     const waves = await wavesFor(supabase, audience, event);
 
+    // Rows carry their base status + history; the page derives per-wave status.
     if (audience === "registrant") {
-      const { previous, rows } = await loadRegistrantAudience(supabase, event, wave);
-      return NextResponse.json({ event, previousYear: previous?.year ?? null, waves, rows });
+      const { previous, rows } = await loadRegistrantAudience(supabase, event);
+      return NextResponse.json({ audience, event, previousYear: previous?.year ?? null, waves, rows });
     }
-    const rows = await loadSponsorAudience(supabase, event, wave);
-    return NextResponse.json({ event, previousYear: event.year - 1, waves, rows });
+    const rows = await loadSponsorAudience(supabase, event);
+    return NextResponse.json({ audience, event, previousYear: event.year - 1, waves, rows });
   } catch (err) {
     console.error("[returning] load failed:", err);
     return NextResponse.json({ error: "Couldn't load the audience. Please try again." }, { status: 500 });
@@ -128,12 +129,22 @@ export async function POST(request: Request) {
   }
 
   const key = campaignKey(audience, event.year, wave);
+  const remember = () =>
+    saveWaveContent(supabase, {
+      eventId: event.id,
+      audience,
+      wave,
+      subject,
+      body: message,
+      offer: offer ? { discount_cents: offer.discountCents, deadline: String(body.offer.deadline) } : null,
+    });
 
   try {
     if (audience === "registrant") {
       const { rows } = await loadRegistrantAudience(supabase, event, wave);
       if (test) return sendTest(auth.email, { audience, registrant: rows[0] ?? null }, { subject, message, offer, event });
       const queue = rows.filter((r) => sendable(r.status) && (!only || only.has(normalizeEmail(r.email))));
+      if (queue.length) await remember();
       return sendBatch(queue, (r) => sendToRegistrant(supabase, r, { key, subject, message, offer, event }));
     }
 
@@ -143,6 +154,7 @@ export async function POST(request: Request) {
       return sendTest(auth.email, { audience, sponsor: sample }, { subject, message, offer: null, event });
     }
     const queue = dedupeByEmail(rows.filter((r) => sendable(r.status) && (!only || only.has(normalizeEmail(r.email)))));
+    if (queue.length) await remember();
     return sendBatch(queue, (r) => sendToSponsor(supabase, r, { key, subject, message, event }));
   } catch (err) {
     console.error("[returning] send failed:", err);

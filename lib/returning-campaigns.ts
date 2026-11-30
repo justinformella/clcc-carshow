@@ -12,7 +12,9 @@ import { getSuppressedEmails, normalizeEmail } from "@/lib/marketing";
  *              which have `original_level` set) that haven't paid yet.
  *
  * Each campaign "wave" (first invite, reminder, ...) has its own key, and a
- * person gets at most one email per wave.
+ * person gets at most one email per wave. Loaded without a wave, rows carry
+ * their base status and full send history (the admin page works out each
+ * wave's status itself); loaded with a wave, `status` is for that wave.
  */
 
 export type Audience = "registrant" | "sponsor";
@@ -26,6 +28,22 @@ export type RecipientStatus =
   | "sent" // already got this wave
   | "failed"; // this wave's send failed; retried when an admin presses Send again
 
+export type SendHistory = { wave: string; status: "sent" | "failed"; at: string };
+
+export type WaveOffer = { discount_cents: number; deadline: string };
+
+export type WaveSummary = {
+  wave: string;
+  sent: number;
+  failed: number;
+  firstSentAt: string | null;
+  lastSentAt: string | null;
+  /** Content most recently sent in this wave (null for waves sent before content was saved). */
+  subject: string | null;
+  body: string | null;
+  offer: WaveOffer | null;
+};
+
 export type RegistrantRow = {
   email: string;
   firstName: string;
@@ -34,7 +52,7 @@ export type RegistrantRow = {
   carsLastYear: number;
   registrationId: string;
   status: RecipientStatus;
-  sentAt: string | null;
+  history: SendHistory[];
 };
 
 export type SponsorRow = {
@@ -46,7 +64,7 @@ export type SponsorRow = {
   priceCents: number;
   paymentToken: string | null;
   status: RecipientStatus;
-  sentAt: string | null;
+  history: SendHistory[];
 };
 
 const WAVE_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -72,34 +90,102 @@ async function fetchAll<T>(build: (from: number, to: number) => PromiseLike<{ da
   return out;
 }
 
-type SendState = { status: "sent" | "failed"; at: string };
+const wavePrefix = (audience: Audience, event: ShowEvent) => `returning-${audience}-${event.year}-`;
 
-/** This wave's sends by normalized email ('sending' counts as sent). */
-async function sentForCampaign(supabase: SupabaseClient, key: string): Promise<Map<string, SendState>> {
-  const rows = await fetchAll<{ email: string; sent_at: string; status: string }>((from, to) =>
-    supabase.from("campaign_sends").select("email, sent_at, status").eq("campaign_key", key).range(from, to)
-  );
-  return new Map(
-    rows.map((r) => [normalizeEmail(r.email), { status: r.status === "failed" ? "failed" : "sent", at: r.sent_at } as SendState])
+type SendRow = { campaign_key: string; email: string; status: string; sent_at: string };
+
+async function loadSends(supabase: SupabaseClient, audience: Audience, event: ShowEvent): Promise<SendRow[]> {
+  return fetchAll<SendRow>((from, to) =>
+    supabase
+      .from("campaign_sends")
+      .select("campaign_key, email, status, sent_at")
+      .eq("event_id", event.id)
+      .like("campaign_key", `${wavePrefix(audience, event)}%`)
+      .order("sent_at", { ascending: true })
+      .range(from, to)
   );
 }
 
-/** Waves already used for this audience/year, with how many were sent. */
-export async function wavesFor(supabase: SupabaseClient, audience: Audience, event: ShowEvent) {
-  const prefix = `returning-${audience}-${event.year}-`;
-  const rows = await fetchAll<{ campaign_key: string; status: string; sent_at: string }>((from, to) =>
-    supabase.from("campaign_sends").select("campaign_key, status, sent_at").eq("event_id", event.id).like("campaign_key", `${prefix}%`).range(from, to)
-  );
-  const waves = new Map<string, { wave: string; sent: number; failed: number; lastSentAt: string }>();
-  for (const r of rows) {
-    const wave = r.campaign_key.slice(prefix.length);
-    const w = waves.get(wave) || { wave, sent: 0, failed: 0, lastSentAt: r.sent_at };
+/** Every wave each person has been sent this year, oldest first ('sending' counts as sent). */
+async function historyByEmail(supabase: SupabaseClient, audience: Audience, event: ShowEvent): Promise<Map<string, SendHistory[]>> {
+  const prefix = wavePrefix(audience, event);
+  const out = new Map<string, SendHistory[]>();
+  for (const r of await loadSends(supabase, audience, event)) {
+    const key = normalizeEmail(r.email);
+    const list = out.get(key) || [];
+    list.push({ wave: r.campaign_key.slice(prefix.length), status: r.status === "failed" ? "failed" : "sent", at: r.sent_at });
+    out.set(key, list);
+  }
+  return out;
+}
+
+/** Status for one wave, given the person's base status and history. */
+function waveStatus(base: RecipientStatus, history: SendHistory[], wave: string | undefined): RecipientStatus {
+  if (base !== "eligible" || !wave) return base;
+  return history.find((h) => h.wave === wave)?.status ?? "eligible";
+}
+
+/** Waves used for this audience/year (oldest first), with counts and saved content. */
+export async function wavesFor(supabase: SupabaseClient, audience: Audience, event: ShowEvent): Promise<WaveSummary[]> {
+  const prefix = wavePrefix(audience, event);
+  const [sends, saved] = await Promise.all([
+    loadSends(supabase, audience, event),
+    fetchAll<{ wave: string; subject: string; body: string; offer: WaveOffer | null; created_at: string }>((from, to) =>
+      supabase
+        .from("campaign_waves")
+        .select("wave, subject, body, offer, created_at")
+        .eq("event_id", event.id)
+        .eq("audience", audience)
+        .range(from, to)
+    ),
+  ]);
+
+  const waves = new Map<string, WaveSummary>();
+  const get = (wave: string) => {
+    let w = waves.get(wave);
+    if (!w) {
+      w = { wave, sent: 0, failed: 0, firstSentAt: null, lastSentAt: null, subject: null, body: null, offer: null };
+      waves.set(wave, w);
+    }
+    return w;
+  };
+  for (const r of sends) {
+    const w = get(r.campaign_key.slice(prefix.length));
     if (r.status === "failed") w.failed++;
     else w.sent++;
-    if (r.sent_at > w.lastSentAt) w.lastSentAt = r.sent_at;
-    waves.set(wave, w);
+    if (!w.firstSentAt || r.sent_at < w.firstSentAt) w.firstSentAt = r.sent_at;
+    if (!w.lastSentAt || r.sent_at > w.lastSentAt) w.lastSentAt = r.sent_at;
   }
-  return [...waves.values()].sort((a, b) => a.lastSentAt.localeCompare(b.lastSentAt));
+  const createdAt = new Map<string, string>();
+  for (const c of saved) {
+    const w = get(c.wave);
+    w.subject = c.subject;
+    w.body = c.body;
+    w.offer = c.offer;
+    createdAt.set(c.wave, c.created_at);
+  }
+  const order = (w: WaveSummary) => w.firstSentAt ?? createdAt.get(w.wave) ?? "";
+  return [...waves.values()].sort((a, b) => order(a).localeCompare(order(b)));
+}
+
+/** Remember what was sent in a wave, so the admin page can show it and build follow-ups from it. */
+export async function saveWaveContent(
+  supabase: SupabaseClient,
+  row: { eventId: string; audience: Audience; wave: string; subject: string; body: string; offer: WaveOffer | null }
+): Promise<void> {
+  const { error } = await supabase.from("campaign_waves").upsert(
+    {
+      event_id: row.eventId,
+      audience: row.audience,
+      wave: row.wave,
+      subject: row.subject,
+      body: row.body,
+      offer: row.offer,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: "event_id,audience,wave" }
+  );
+  if (error) console.error("[returning] couldn't save wave content:", error.message);
 }
 
 export async function previousEvent(supabase: SupabaseClient, current: ShowEvent): Promise<ShowEvent | null> {
@@ -120,12 +206,12 @@ type RegRow = {
 export async function loadRegistrantAudience(
   supabase: SupabaseClient,
   current: ShowEvent,
-  wave: string
+  wave?: string
 ): Promise<{ previous: ShowEvent | null; rows: RegistrantRow[] }> {
   const previous = await previousEvent(supabase, current);
   if (!previous) return { previous: null, rows: [] };
 
-  const [lastYear, thisYear, suppressed, sent] = await Promise.all([
+  const [lastYear, thisYear, suppressed, history] = await Promise.all([
     fetchAll<RegRow>((from, to) =>
       supabase
         .from("registrations")
@@ -139,7 +225,7 @@ export async function loadRegistrantAudience(
       supabase.from("registrations").select("email").eq("event_id", current.id).in("payment_status", ["paid", "comped"]).range(from, to)
     ),
     getSuppressedEmails(supabase),
-    sentForCampaign(supabase, campaignKey("registrant", current.year, wave)),
+    historyByEmail(supabase, "registrant", current),
   ]);
 
   const registeredNow = new Set(thisYear.map((r) => normalizeEmail(r.email)));
@@ -160,10 +246,10 @@ export async function loadRegistrantAudience(
 
   const rows: RegistrantRow[] = [...byEmail.entries()].map(([key, { latest, count }]) => {
     const car = [latest.vehicle_year, latest.vehicle_make, latest.vehicle_model].filter(Boolean).join(" ");
-    let status: RecipientStatus = "eligible";
-    if (registeredNow.has(key)) status = "already_registered";
-    else if (suppressed.has(key)) status = "unsubscribed";
-    else if (sent.has(key)) status = sent.get(key)!.status;
+    let base: RecipientStatus = "eligible";
+    if (registeredNow.has(key)) base = "already_registered";
+    else if (suppressed.has(key)) base = "unsubscribed";
+    const sends = history.get(key) || [];
     return {
       email: (latest.email || "").trim(),
       firstName: latest.first_name || "",
@@ -171,8 +257,8 @@ export async function loadRegistrantAudience(
       car,
       carsLastYear: count,
       registrationId: latest.id,
-      status,
-      sentAt: sent.get(key)?.at ?? null,
+      status: waveStatus(base, sends, wave),
+      history: sends,
     };
   });
 
@@ -194,9 +280,9 @@ type SponsorDbRow = {
 export async function loadSponsorAudience(
   supabase: SupabaseClient,
   current: ShowEvent,
-  wave: string
+  wave?: string
 ): Promise<SponsorRow[]> {
-  const [sponsors, tiers, suppressed, sent] = await Promise.all([
+  const [sponsors, tiers, suppressed, history] = await Promise.all([
     fetchAll<SponsorDbRow>((from, to) =>
       supabase
         .from("sponsors")
@@ -210,7 +296,7 @@ export async function loadSponsorAudience(
       supabase.from("sponsorship_tiers").select("name, price_cents").eq("event_id", current.id).range(from, to)
     ),
     getSuppressedEmails(supabase),
-    sentForCampaign(supabase, campaignKey("sponsor", current.year, wave)),
+    historyByEmail(supabase, "sponsor", current),
   ]);
 
   const priceFor = (level: string) => tiers.find((t) => t.name === level)?.price_cents ?? 0;
@@ -218,11 +304,11 @@ export async function loadSponsorAudience(
   const rows: SponsorRow[] = sponsors.map((s) => {
     const key = normalizeEmail(s.email);
     const level = s.original_level || s.sponsorship_level || "";
-    let status: RecipientStatus = "eligible";
-    if (s.status === "paid") status = "renewed";
-    else if (!key) status = "no_email";
-    else if (suppressed.has(key)) status = "unsubscribed";
-    else if (sent.has(key)) status = sent.get(key)!.status;
+    let base: RecipientStatus = "eligible";
+    if (s.status === "paid") base = "renewed";
+    else if (!key) base = "no_email";
+    else if (suppressed.has(key)) base = "unsubscribed";
+    const sends = key ? history.get(key) || [] : [];
     return {
       sponsorId: s.id,
       email: (s.email || "").trim(),
@@ -231,8 +317,8 @@ export async function loadSponsorAudience(
       lastLevel: level,
       priceCents: priceFor(level),
       paymentToken: s.payment_token,
-      status,
-      sentAt: key ? sent.get(key)?.at ?? null : null,
+      status: waveStatus(base, sends, wave),
+      history: sends,
     };
   });
 
