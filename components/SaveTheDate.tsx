@@ -43,7 +43,7 @@ export default function SaveTheDate() {
             <a href={GOOGLE_CAL_URL} target="_blank" rel="noopener noreferrer" className="hero-cta">
               Add to Calendar
             </a>
-            <a href="#sponsors" className="hero-cta hero-cta-outline">
+            <a href="/sponsor" className="hero-cta hero-cta-outline">
               Become a Sponsor
             </a>
           </div>
@@ -142,8 +142,8 @@ export default function SaveTheDate() {
             </p>
           </div>
           <div className={styles.sponsorCta}>
-            <Link href="/contact" className="hero-cta">
-              Get in Touch
+            <Link href="/sponsor" className="hero-cta">
+              See Sponsorship Levels
             </Link>
           </div>
         </div>

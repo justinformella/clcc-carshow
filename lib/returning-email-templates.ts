@@ -1,6 +1,9 @@
 import { escapeHtml } from "@/lib/escapeHtml";
 import { markdownToEmailHtml, marketingHtmlShell } from "@/lib/marketing-email-templates";
 import { showDateLong, type ShowDateInfo } from "@/lib/showDates";
+import { SPONSOR_REASONS, SPONSOR_STATS, TIER_DETAILS, sponsorCommitBy } from "@/lib/sponsor-levels";
+
+export { sponsorCommitBy };
 
 /**
  * Emails for the "welcome back" campaigns: last year's car registrants and
@@ -156,38 +159,7 @@ const BODY = "#2D2D2D";
 const MUTED = "#6B6B6B";
 const CREAM = "#FAF8F5";
 
-/** Headline numbers from the 2026 show (registered cars: 207; pantry: $19.4K). */
-const SPONSOR_STATS: [string, string][] = [
-  ["200+", "Show cars in 2026"],
-  ["5,000+", "Spectators downtown"],
-  ["$19K+", "Raised for the pantry"],
-  ["100%", "Of net proceeds donated"],
-];
-
-/** What each level includes, by tier name. Levels without an entry show name and price only. */
-const TIER_DETAILS: Record<string, { note?: string; benefits: string }> = {
-  "Presenting Sponsor": {
-    note: "Only one available",
-    benefits:
-      "“Presented by” billing on all advertising and show signage, your logo on every trophy, an optional 10x10 booth, a show car space, and up to 12 monthly posts on our Facebook page (700+ local members).",
-  },
-  "Premier Sponsor": {
-    benefits:
-      "Name a trophy category (“Best in Show, presented by you”) and hand out the award on stage. Plus a large logo on the website and main banner, branding on all advertising, a 10x10 booth on the show street, a show car space, and up to 12 monthly Facebook posts.",
-  },
-  "Community Sponsor": {
-    benefits: "A 10x10 booth, a show car space, branding on all advertising, and up to 6 Facebook posts.",
-  },
-};
-
 const NUMBER_WORDS = ["", "One level", "Two levels", "Three levels", "Four levels", "Five levels"];
-
-/** The date sponsors must commit by to make printed signage: 90 days before the show. */
-export function sponsorCommitBy(show: ShowDateInfo): string {
-  const d = new Date(`${show.event_date}T12:00:00`);
-  d.setDate(d.getDate() - 90);
-  return d.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" });
-}
 
 function priceRange(tiers: SponsorTier[]): string {
   const prices = tiers.map((t) => t.priceCents).filter((c) => c > 0);
@@ -275,11 +247,7 @@ export function sponsorRenewalEmail(input: SponsorEmailInput): { subject: string
             </td>`
   ).join("");
 
-  const reasons: [string, string][] = [
-    ["Puts you in front of the right crowd", "A full day with 5,000+ local families, car owners and enthusiasts, right in the heart of downtown."],
-    ["Keeps your name working for months", "Your logo on our website, social posts and show signage, from the first announcement through the awards."],
-    ["Feeds your neighbors", "100% of net proceeds go to the Crystal Lake Food Pantry, which serves 800+ local families every month."],
-  ];
+  const reasons = SPONSOR_REASONS;
   const why = reasons
     .map(
       ([title, text], i) => `

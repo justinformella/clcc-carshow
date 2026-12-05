@@ -1,6 +1,13 @@
-import { createServerClient } from "@/lib/supabase-server";
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { createServerClient } from "@/lib/supabase-server";
 import SponsorPaymentForm from "./SponsorPaymentForm";
+
+export const metadata: Metadata = {
+  title: "Your Sponsorship | Crystal Lake Cars & Caffeine",
+  // Personal link: keep it out of search results.
+  robots: { index: false, follow: false },
+};
 
 export default async function SponsorPayPage({
   params,
@@ -18,7 +25,7 @@ export default async function SponsorPayPage({
 
   if (!sponsor) notFound();
 
-  // Tiers and show year come from the sponsor's own event
+  // Tiers and show date come from the sponsor's own event
   const [{ data: tiers }, { data: event }] = await Promise.all([
     supabase
       .from("sponsorship_tiers")
@@ -28,7 +35,7 @@ export default async function SponsorPayPage({
       .order("display_order", { ascending: true }),
     supabase
       .from("events")
-      .select("year")
+      .select("year, event_date")
       .eq("id", sponsor.event_id)
       .maybeSingle(),
   ]);
@@ -38,7 +45,7 @@ export default async function SponsorPayPage({
       sponsor={sponsor}
       tiers={tiers || []}
       token={token}
-      eventYear={event?.year ?? null}
+      event={event ?? null}
     />
   );
 }
