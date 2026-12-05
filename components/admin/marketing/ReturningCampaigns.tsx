@@ -66,6 +66,8 @@ type LoadResult = {
   previousYear: number | null;
   waves: Wave[];
   rows: (RegistrantRow | SponsorRow)[];
+  /** Sponsor audience only: this year's levels. */
+  tiers?: { name: string; priceCents: number }[];
 };
 
 const STATUS_LABEL: Record<Status, { label: string; color: string; bg: string }> = {
@@ -264,10 +266,11 @@ export default function ReturningCampaigns() {
       lastLevel: s?.lastLevel || "Community Sponsor",
       priceCents: s?.priceCents || 50000,
       show: event,
+      tiers: current?.tiers ?? [],
       payUrl: "#",
       unsubscribeUrl: "#",
     }).html;
-  }, [audience, rows, wave, event, subject, body, offerOn, discountCents, deadline]);
+  }, [audience, rows, wave, event, current, subject, body, offerOn, discountCents, deadline]);
 
   useEffect(() => {
     const doc = iframeRef.current?.contentDocument;
@@ -498,7 +501,7 @@ export default function ReturningCampaigns() {
           </label>
           <p style={{ fontSize: "0.75rem", color: "var(--text-light)", margin: "-0.25rem 0 1rem", lineHeight: 1.6 }}>
             Personalize with {placeholders.map((p) => `{${p}}`).join(" ")}. Use **bold** and blank lines between paragraphs.
-            {audience === "sponsor" ? " The renewal box, payment button and reply note are added below your message." : " The register button and show details are added below your message."}
+            {audience === "sponsor" ? " Your message is the opening of the email; the stats, reasons to sponsor, this year's level cards (with their level from last year marked), commit-by date and payment button are added around it." : " The register button and show details are added below your message."}
           </p>
 
           {audience === "registrant" && (

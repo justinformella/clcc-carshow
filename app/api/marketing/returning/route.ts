@@ -15,6 +15,7 @@ import {
   campaignKey,
   loadRegistrantAudience,
   loadSponsorAudience,
+  loadSponsorTiers,
   parseWave,
   saveWaveContent,
   wavesFor,
@@ -22,7 +23,7 @@ import {
   type RegistrantRow,
   type SponsorRow,
 } from "@/lib/returning-campaigns";
-import { returningRegistrantEmail, sponsorRenewalEmail } from "@/lib/returning-email-templates";
+import { returningRegistrantEmail, sponsorRenewalEmail, type SponsorTier } from "@/lib/returning-email-templates";
 
 export const maxDuration = 60;
 
@@ -59,8 +60,8 @@ export async function GET(request: Request) {
       const { previous, rows } = await loadRegistrantAudience(supabase, event);
       return NextResponse.json({ audience, event, previousYear: previous?.year ?? null, waves, rows });
     }
-    const rows = await loadSponsorAudience(supabase, event);
-    return NextResponse.json({ audience, event, previousYear: event.year - 1, waves, rows });
+    const [rows, tiers] = await Promise.all([loadSponsorAudience(supabase, event), loadSponsorTiers(supabase, event)]);
+    return NextResponse.json({ audience, event, previousYear: event.year - 1, waves, rows, tiers });
   } catch (err) {
     console.error("[returning] load failed:", err);
     return NextResponse.json({ error: "Couldn't load the audience. Please try again." }, { status: 500 });
@@ -148,14 +149,17 @@ export async function POST(request: Request) {
       return sendBatch(queue, (r) => sendToRegistrant(supabase, r, { key, subject, message, offer, event }));
     }
 
-    const rows = await loadSponsorAudience(supabase, event, wave);
+    const [rows, tiers] = await Promise.all([loadSponsorAudience(supabase, event, wave), loadSponsorTiers(supabase, event)]);
+    if (!tiers.length) {
+      return NextResponse.json({ error: `Add this year's sponsorship levels before sending.` }, { status: 400 });
+    }
     if (test) {
       const sample = rows.find((r) => r.status === "eligible") ?? rows[0] ?? null;
-      return sendTest(auth.email, { audience, sponsor: sample }, { subject, message, offer: null, event });
+      return sendTest(auth.email, { audience, sponsor: sample }, { subject, message, offer: null, event, tiers });
     }
     const queue = dedupeByEmail(rows.filter((r) => sendable(r.status) && (!only || only.has(normalizeEmail(r.email)))));
     if (queue.length) await remember();
-    return sendBatch(queue, (r) => sendToSponsor(supabase, r, { key, subject, message, event }));
+    return sendBatch(queue, (r) => sendToSponsor(supabase, r, { key, subject, message, event, tiers }));
   } catch (err) {
     console.error("[returning] send failed:", err);
     return NextResponse.json({ error: "Sending failed. Nothing further was sent; please try again." }, { status: 500 });
@@ -167,6 +171,8 @@ type Ctx = {
   message: string;
   offer: Offer | null;
   event: Awaited<ReturnType<typeof getCurrentEvent>>;
+  /** Sponsor emails only: this year's levels. */
+  tiers?: SponsorTier[];
 };
 
 function dedupeByEmail(rows: SponsorRow[]): SponsorRow[] {
@@ -223,6 +229,7 @@ async function sendTest(
         lastLevel: sponsor?.lastLevel || "Community Sponsor",
         priceCents: sponsor?.priceCents || 50000,
         show: ctx.event,
+        tiers: ctx.tiers ?? [],
         payUrl: `${PUBLIC_SITE}/sponsor`,
         unsubscribeUrl,
       });
@@ -399,6 +406,7 @@ async function sendToSponsor(
       lastLevel: row.lastLevel,
       priceCents: row.priceCents,
       show: ctx.event,
+      tiers: ctx.tiers ?? [],
       payUrl: `${PUBLIC_SITE}/sponsor/pay/${token}`,
       unsubscribeUrl: makeUnsubscribeUrl(row.email),
     });

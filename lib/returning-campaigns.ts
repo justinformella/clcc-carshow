@@ -277,6 +277,21 @@ type SponsorDbRow = {
   payment_token: string | null;
 };
 
+/** This show's sponsorship levels, for the sponsor email's level cards. */
+export async function loadSponsorTiers(
+  supabase: SupabaseClient,
+  current: ShowEvent
+): Promise<{ name: string; priceCents: number }[]> {
+  const { data, error } = await supabase
+    .from("sponsorship_tiers")
+    .select("name, price_cents, display_order")
+    .eq("event_id", current.id)
+    .eq("is_active", true)
+    .order("display_order", { ascending: true });
+  if (error) throw new Error(`Couldn't load sponsorship levels: ${error.message}`);
+  return (data ?? []).map((t) => ({ name: t.name, priceCents: t.price_cents }));
+}
+
 export async function loadSponsorAudience(
   supabase: SupabaseClient,
   current: ShowEvent,
