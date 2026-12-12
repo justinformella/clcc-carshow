@@ -8,13 +8,13 @@ export type SiteLink = { label: string; href: string };
 export const NAV_LINKS: SiteLink[] = SHOW_SAVE_THE_DATE
   ? [
       { label: "About", href: "/#about" },
-      { label: "Sponsors", href: "/#sponsors" },
+      { label: "Sponsor", href: "/sponsor" },
       { label: "Contact", href: "/contact" },
     ]
   : [
       { label: "About", href: "/#about" },
       { label: "Winners", href: "/#winners" },
-      { label: "Sponsors", href: "/#sponsors" },
+      { label: "Sponsor", href: "/sponsor" },
       { label: "FAQ", href: "/#faq" },
       { label: "Contact", href: "/contact" },
     ];

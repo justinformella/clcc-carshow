@@ -64,7 +64,7 @@ export default function Footer({
             <h4>Partners</h4>
             <ul>
               <li>
-                <a href="/#sponsors">Sponsors</a>
+                <Link href="/sponsor">Become a Sponsor</Link>
               </li>
             </ul>
           </div>

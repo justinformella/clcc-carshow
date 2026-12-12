@@ -18,7 +18,7 @@ export default function Hero() {
           <a href="#winners" className="hero-cta">
             View Winners
           </a>
-          <a href="#sponsors" className="hero-cta hero-cta-outline">
+          <a href="/sponsor" className="hero-cta hero-cta-outline">
             Sponsor Next Year
           </a>
         </div>

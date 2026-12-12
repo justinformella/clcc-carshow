@@ -91,7 +91,7 @@ export default function RegisterClosedPage() {
               Save the Date
             </Link>
             <Link
-              href="/#sponsors"
+              href="/sponsor"
               style={{
                 padding: "0.9rem 1.75rem",
                 background: "transparent",
