@@ -3,19 +3,21 @@
 
 import type { ShowDateInfo } from "@/lib/showDates";
 
+/** Shown under the level cards on the email and both sponsor pages. */
+export const LEVELS_FOOTNOTE = "Every level: 100% of net proceeds go to the Crystal Lake Food Pantry.";
+
 /** What each level includes, by tier name. A tier's own `benefits` text (admin-edited) wins when set. */
 export const TIER_DETAILS: Record<string, { note?: string; benefits: string }> = {
   "Presenting Sponsor": {
-    note: "Only one available",
     benefits:
-      "“Presented by” billing on all advertising and show signage, your logo on every trophy, an optional 10x10 booth, a show car space, and up to 12 monthly posts on our Facebook page (700+ local members).",
+      "“Presented by” billing on all advertising and show signage, your logo on every trophy, an optional 10x10 booth, and a show car space.",
   },
   "Premier Sponsor": {
     benefits:
-      "Name a trophy category (“Best in Show, presented by you”) and hand out the award on stage. Plus a large logo on the website and main banner, branding on all advertising, a 10x10 booth on the show street, a show car space, and up to 12 monthly Facebook posts.",
+      "Name a trophy category (“Best in Show, presented by you”) and hand out the award on stage. Plus a large logo on the website and main banner, branding on all advertising, a 10x10 booth on the show street, and a show car space.",
   },
   "Community Sponsor": {
-    benefits: "A 10x10 booth, a show car space, branding on all advertising, and up to 6 Facebook posts.",
+    benefits: "A 10x10 booth, a show car space, and branding on all advertising.",
   },
 };
 
@@ -29,7 +31,7 @@ export const SPONSOR_STATS: [string, string][] = [
 
 export const SPONSOR_REASONS: [string, string][] = [
   ["Puts you in front of the right crowd", "A full day with 5,000+ local families, car owners and enthusiasts, right in the heart of downtown."],
-  ["Keeps your name working for months", "Your logo on our website, social posts and show signage, from the first announcement through the awards."],
+  ["Keeps your name working for months", "Your logo on our website and show signage, from the first announcement through the awards."],
   ["Feeds your neighbors", "100% of net proceeds go to the Crystal Lake Food Pantry, which serves 800+ local families every month."],
 ];
 

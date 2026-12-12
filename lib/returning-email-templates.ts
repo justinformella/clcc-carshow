@@ -1,7 +1,7 @@
 import { escapeHtml } from "@/lib/escapeHtml";
 import { markdownToEmailHtml, marketingHtmlShell } from "@/lib/marketing-email-templates";
 import { showDateLong, type ShowDateInfo } from "@/lib/showDates";
-import { SPONSOR_REASONS, SPONSOR_STATS, TIER_DETAILS, sponsorCommitBy } from "@/lib/sponsor-levels";
+import { LEVELS_FOOTNOTE, SPONSOR_REASONS, SPONSOR_STATS, TIER_DETAILS, sponsorCommitBy } from "@/lib/sponsor-levels";
 
 export { sponsorCommitBy };
 
@@ -355,6 +355,7 @@ export function sponsorRenewalEmail(input: SponsorEmailInput): { subject: string
           ${label(`${year} levels`)}
           ${h2("Pick the level that fits")}
           ${tierCards}
+          <p style="margin:4px 0 0; font-family:${SANS}; font-size:14px; line-height:1.6; color:${MUTED};">${escapeHtml(LEVELS_FOOTNOTE)}</p>
         </td></tr>
 
         <!-- Details + CTA -->

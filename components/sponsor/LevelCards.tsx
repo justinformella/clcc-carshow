@@ -1,6 +1,6 @@
 "use client";
 
-import { TIER_DETAILS, tierBenefits } from "@/lib/sponsor-levels";
+import { LEVELS_FOOTNOTE, TIER_DETAILS, tierBenefits } from "@/lib/sponsor-levels";
 import styles from "./Sponsor.module.css";
 
 export type LevelOption = {
@@ -90,6 +90,7 @@ export default function LevelCards({
           </label>
         );
       })}
+      <p className={styles.note} style={{ margin: "0.35rem 0 0" }}>{LEVELS_FOOTNOTE}</p>
     </div>
   );
 }
