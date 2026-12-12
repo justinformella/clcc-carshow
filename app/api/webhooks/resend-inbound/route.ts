@@ -161,20 +161,27 @@ export async function POST(request: NextRequest) {
 
   /** Add this email to an existing ticket, reopen it if needed, and tell the admins. */
   const appendToTicket = async (ticket: { id: string; status: string; request_number: number; registration_id: string | null }) => {
-    await supabase.from("help_request_messages").insert({
-      help_request_id: ticket.id,
-      sender_type: "submitter",
-      sender_name: senderName,
-      sender_email: senderEmail,
-      body: messageBody,
-    });
+    const { data: reply } = await supabase
+      .from("help_request_messages")
+      .insert({
+        help_request_id: ticket.id,
+        sender_type: "submitter",
+        sender_name: senderName,
+        sender_email: senderEmail,
+        body: messageBody,
+      })
+      .select("id")
+      .single();
 
     if (ticket.status === "resolved" || ticket.status === "waiting_on_submitter") {
       await supabase.from("help_requests").update({ status: "open" }).eq("id", ticket.id);
     }
 
-    sendHelpRequestAdminNotification(ticket.id).catch((err) =>
-      console.error("[resend-inbound] Admin notification failed:", err)
+    // after() keeps the serverless function alive until the emails are sent.
+    after(() =>
+      sendHelpRequestAdminNotification(ticket.id, reply?.id).catch((err) =>
+        console.error("[resend-inbound] Admin notification failed:", err)
+      )
     );
 
     await supabase.from("email_log").insert({
@@ -295,15 +302,17 @@ export async function POST(request: NextRequest) {
 
   // A "we received your request" auto-reply suits support emails, not a sponsor
   // or someone answering one of our campaign emails, so skip it for those.
-  if (!sponsor && !repliedToCampaign) {
-    sendHelpRequestConfirmation(helpRequest.id).catch((err) =>
-      console.error("[resend-inbound] Confirmation email failed:", err)
+  const sendConfirmation = !sponsor && !repliedToCampaign;
+  after(async () => {
+    if (sendConfirmation) {
+      await sendHelpRequestConfirmation(helpRequest.id).catch((err) =>
+        console.error("[resend-inbound] Confirmation email failed:", err)
+      );
+    }
+    await sendHelpRequestAdminNotification(helpRequest.id).catch((err) =>
+      console.error("[resend-inbound] Admin notification failed:", err)
     );
-  }
-
-  sendHelpRequestAdminNotification(helpRequest.id).catch((err) =>
-    console.error("[resend-inbound] Admin notification failed:", err)
-  );
+  });
 
   console.log(
     `[resend-inbound] Created new ticket #${helpRequest.request_number} from ${senderEmail}${sponsor ? " (sponsor)" : ""}`

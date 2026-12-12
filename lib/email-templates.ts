@@ -687,12 +687,13 @@ export function helpRequestAdminNotificationEmail(
   request: HelpRequest,
   message: string,
   adminDetailUrl: string,
-  registrationLink?: string
+  registrationLink?: string,
+  isReply = false
 ): { subject: string; html: string } {
   const content = `
-    <h1 style="margin:0 0 16px; font-size:24px; color:#2c2c2c;">New Help Request</h1>
+    <h1 style="margin:0 0 16px; font-size:24px; color:#2c2c2c;">${isReply ? `New Reply on Request #${request.request_number}` : "New Help Request"}</h1>
     <p style="margin:0 0 20px; font-size:15px; color:#333; line-height:1.6;">
-      A new help request has been submitted:
+      ${isReply ? `${request.name} replied to their help request:` : "A new help request has been submitted:"}
     </p>
     <table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 24px;">
       <tr>
@@ -711,7 +712,7 @@ export function helpRequestAdminNotificationEmail(
     <table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 24px; background:#f8f5f0; border-radius:8px;">
       <tr>
         <td style="padding:16px 20px;">
-          <p style="margin:0 0 4px; font-size:11px; color:#888; text-transform:uppercase; letter-spacing:0.08em;">Message</p>
+          <p style="margin:0 0 4px; font-size:11px; color:#888; text-transform:uppercase; letter-spacing:0.08em;">${isReply ? "Their reply" : "Message"}</p>
           <p style="margin:0; font-size:14px; color:#333; line-height:1.6; white-space:pre-wrap;">${message}</p>
         </td>
       </tr>
@@ -727,7 +728,9 @@ export function helpRequestAdminNotificationEmail(
   `;
 
   return {
-    subject: `New Help Request: ${request.subject}`,
+    subject: isReply
+      ? `New Reply: ${request.subject} (#${request.request_number})`
+      : `New Help Request: ${request.subject}`,
     html: htmlShell(content),
   };
 }

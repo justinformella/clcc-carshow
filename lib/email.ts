@@ -392,7 +392,12 @@ export async function sendHelpRequestConfirmation(requestId: string) {
   await logEmail(null, "help_request_confirmation", request.email, subject, result.id ?? null);
 }
 
-export async function sendHelpRequestAdminNotification(requestId: string) {
+/**
+ * Tell the admins about a help request. Pass replyMessageId when the submitter
+ * replied to an existing ticket: the email then shows that reply rather than
+ * the ticket's first message.
+ */
+export async function sendHelpRequestAdminNotification(requestId: string, replyMessageId?: string) {
   const supabase = createServerClient();
 
   const { data: request } = await supabase
@@ -403,14 +408,16 @@ export async function sendHelpRequestAdminNotification(requestId: string) {
 
   if (!request) throw new Error("Help request not found");
 
-  const { data: messages } = await supabase
+  let messageQuery = supabase
     .from("help_request_messages")
-    .select("*")
-    .eq("help_request_id", requestId)
-    .order("created_at", { ascending: true })
-    .limit(1);
+    .select("body")
+    .eq("help_request_id", requestId);
+  messageQuery = replyMessageId
+    ? messageQuery.eq("id", replyMessageId)
+    : messageQuery.order("created_at", { ascending: true });
+  const { data: messages } = await messageQuery.limit(1);
 
-  const firstMessage = messages?.[0]?.body || "";
+  const messageBody = messages?.[0]?.body || "";
 
   const { data: admins } = await supabase.from("admins").select("*");
 
@@ -426,9 +433,10 @@ export async function sendHelpRequestAdminNotification(requestId: string) {
 
   const { subject, html } = helpRequestAdminNotificationEmail(
     request as HelpRequest,
-    firstMessage,
+    messageBody,
     adminDetailUrl,
-    registrationLink
+    registrationLink,
+    Boolean(replyMessageId)
   );
 
   for (const admin of admins) {
