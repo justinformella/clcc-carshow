@@ -4,7 +4,8 @@
 import type { ShowDateInfo } from "@/lib/showDates";
 
 /** Shown under the level cards on the email and both sponsor pages. */
-export const LEVELS_FOOTNOTE = "Every level: 100% of net proceeds go to the Crystal Lake Food Pantry.";
+export const LEVELS_FOOTNOTE =
+  "Every level includes your handout in the registration handouts given to show cars the morning of the show. 100% of net proceeds go to the Crystal Lake Food Pantry.";
 
 /** What each level includes, by tier name. A tier's own `benefits` text (admin-edited) wins when set. */
 export const TIER_DETAILS: Record<string, { note?: string; benefits: string }> = {
