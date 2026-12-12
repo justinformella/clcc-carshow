@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import { Webhook } from "svix";
 import { createServerClient } from "@/lib/supabase-server";
 import {
@@ -183,9 +183,12 @@ export async function POST(request: NextRequest) {
           .eq("id", existingRequest.id);
       }
 
-      // Notify admins
-      sendHelpRequestAdminNotification(existingRequest.id).catch((err) =>
-        console.error("[resend-inbound] Admin notification failed:", err)
+      // Notify admins after the response; after() keeps the serverless
+      // function alive until the emails are sent.
+      after(() =>
+        sendHelpRequestAdminNotification(existingRequest.id).catch((err) =>
+          console.error("[resend-inbound] Admin notification failed:", err)
+        )
       );
 
       // Log the inbound email
@@ -257,13 +260,14 @@ export async function POST(request: NextRequest) {
   });
 
   // Send confirmation and admin notification (non-blocking)
-  sendHelpRequestConfirmation(helpRequest.id).catch((err) =>
-    console.error("[resend-inbound] Confirmation email failed:", err)
-  );
-
-  sendHelpRequestAdminNotification(helpRequest.id).catch((err) =>
-    console.error("[resend-inbound] Admin notification failed:", err)
-  );
+  after(async () => {
+    await sendHelpRequestConfirmation(helpRequest.id).catch((err) =>
+      console.error("[resend-inbound] Confirmation email failed:", err)
+    );
+    await sendHelpRequestAdminNotification(helpRequest.id).catch((err) =>
+      console.error("[resend-inbound] Admin notification failed:", err)
+    );
+  });
 
   console.log(
     `[resend-inbound] Created new ticket #${helpRequest.request_number} from ${senderEmail}`
