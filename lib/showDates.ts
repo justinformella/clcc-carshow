@@ -1,7 +1,7 @@
 // Show-date formatting shared by emails, pages and calendar files.
 // Pure functions (no database access), safe in client and server code.
 
-export type ShowDateInfo = { year: number; event_date: string }; // event_date: YYYY-MM-DD
+export type ShowDateInfo = { year: number; event_date: string; rain_date?: string | null }; // dates: YYYY-MM-DD
 
 const TZ = "America/Chicago";
 const CHECK_IN = "073000"; // 7:30 AM local
@@ -15,6 +15,12 @@ function asDate(ev: ShowDateInfo): Date {
 /** "Sunday, May 16, 2027" */
 export function showDateLong(ev: ShowDateInfo): string {
   return asDate(ev).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" });
+}
+
+/** "Sunday, May 23, 2027", or null when the show has no rain date. */
+export function rainDateLong(ev: ShowDateInfo): string | null {
+  if (!ev.rain_date) return null;
+  return new Date(`${ev.rain_date}T12:00:00`).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" });
 }
 
 /** "May 16, 2027" */

@@ -6,7 +6,7 @@ import Footer from "@/components/Footer";
 import LevelCards, { type LevelOption } from "@/components/sponsor/LevelCards";
 import { SponsorHero } from "@/components/sponsor/SponsorParts";
 import styles from "@/components/sponsor/Sponsor.module.css";
-import { showDateLong } from "@/lib/showDates";
+import { rainDateLong, showDateLong } from "@/lib/showDates";
 import { sponsorCommitBy } from "@/lib/sponsor-levels";
 import type { Sponsor, SponsorshipTier } from "@/types/database";
 
@@ -14,7 +14,7 @@ type Props = {
   sponsor: Sponsor;
   tiers: SponsorshipTier[];
   token: string;
-  event: { year: number; event_date: string } | null;
+  event: { year: number; event_date: string; rain_date: string | null } | null;
 };
 
 const DONATION_PRESETS = [0, 100, 250, 500];
@@ -43,6 +43,7 @@ export default function SponsorPaymentForm({ sponsor, tiers, token, event }: Pro
   const [checkSubmitted, setCheckSubmitted] = useState(false);
 
   const year = event?.year ?? null;
+  const rainDate = event ? rainDateLong(event) : null;
   const currentTier = tiers.find((t) => t.name === selectedLevel);
   // A custom amount set by an admin replaces the list price.
   const sponsorAmountCents = sponsor.sponsorship_amount > 0 ? sponsor.sponsorship_amount : null;
@@ -305,6 +306,12 @@ export default function SponsorPaymentForm({ sponsor, tiers, token, event }: Pro
                     <br />
                     7:30 AM to 2:00 PM
                   </dd>
+                </div>
+              )}
+              {rainDate && (
+                <div>
+                  <dt>Rain date</dt>
+                  <dd>{rainDate}</dd>
                 </div>
               )}
               <div>

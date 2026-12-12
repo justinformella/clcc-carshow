@@ -6,7 +6,7 @@ import { SponsorHero, SponsorReasons, SponsorStats } from "@/components/sponsor/
 import SponsorInquiryForm from "@/components/sponsor/SponsorInquiryForm";
 import styles from "@/components/sponsor/Sponsor.module.css";
 import { getCurrentEvent } from "@/lib/events";
-import { showDateLong } from "@/lib/showDates";
+import { rainDateLong, showDateLong } from "@/lib/showDates";
 import { sponsorCommitBy } from "@/lib/sponsor-levels";
 import { createServerClient } from "@/lib/supabase-server";
 
@@ -32,6 +32,7 @@ export default async function SponsorPage() {
 
   const levels = (tiers ?? []).map((t) => ({ id: t.id, name: t.name, priceCents: t.price_cents, benefits: t.benefits }));
   const prices = levels.map((l) => l.priceCents / 100);
+  const rainDate = event ? rainDateLong(event) : null;
   const range = prices.length ? `$${Math.min(...prices).toLocaleString()} to $${Math.max(...prices).toLocaleString()}` : null;
 
   return (
@@ -48,7 +49,7 @@ export default async function SponsorPage() {
           </>
         }
       >
-        {event ? `${showDateLong(event)} in Historic Downtown Crystal Lake. ` : ""}
+        {event ? `${showDateLong(event)} in Historic Downtown Crystal Lake${rainDate ? ` (rain date ${rainDate})` : ""}. ` : ""}
         {range ? `Levels from ${range}. ` : ""}100% of net proceeds go to the Crystal Lake Food Pantry.
       </SponsorHero>
 
@@ -86,6 +87,12 @@ export default async function SponsorPage() {
                       <br />
                       7:30 AM to 2:00 PM
                     </dd>
+                  </div>
+                )}
+                {rainDate && (
+                  <div>
+                    <dt>Rain date</dt>
+                    <dd>{rainDate}</dd>
                   </div>
                 )}
                 <div>

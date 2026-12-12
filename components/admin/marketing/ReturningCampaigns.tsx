@@ -56,6 +56,7 @@ type ApiEvent = {
   id: string;
   year: number;
   event_date: string;
+  rain_date: string | null;
   registration_opens_at: string | null;
   registration_price_cents: number;
 };

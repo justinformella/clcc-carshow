@@ -35,7 +35,7 @@ export default async function SponsorPayPage({
       .order("display_order", { ascending: true }),
     supabase
       .from("events")
-      .select("year, event_date")
+      .select("year, event_date, rain_date")
       .eq("id", sponsor.event_id)
       .maybeSingle(),
   ]);

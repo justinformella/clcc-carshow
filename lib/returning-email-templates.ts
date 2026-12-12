@@ -1,6 +1,6 @@
 import { escapeHtml } from "@/lib/escapeHtml";
 import { markdownToEmailHtml, marketingHtmlShell } from "@/lib/marketing-email-templates";
-import { showDateLong, type ShowDateInfo } from "@/lib/showDates";
+import { rainDateLong, showDateLong, type ShowDateInfo } from "@/lib/showDates";
 import { LEVELS_FOOTNOTE, SPONSOR_REASONS, SPONSOR_STATS, TIER_DETAILS, sponsorCommitBy } from "@/lib/sponsor-levels";
 
 export { sponsorCommitBy };
@@ -237,6 +237,7 @@ export function sponsorRenewalEmail(input: SponsorEmailInput): { subject: string
     : levelsLine;
   const showDay = new Date(`${input.show.event_date}T12:00:00`).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
   const previousYear = input.show.year - 1;
+  const rainDate = rainDateLong(input.show);
   const year = escapeHtml(values.year);
 
   const stats = SPONSOR_STATS.map(
@@ -365,10 +366,11 @@ export function sponsorRenewalEmail(input: SponsorEmailInput): { subject: string
               <table width="100%" cellpadding="0" cellspacing="0">
                 <tr>
                   <td class="col" width="50%" valign="top" style="padding:0 12px 18px 0;">${detail("Show day", `${escapeHtml(values.date)}<br/>7:30 AM to 2:00 PM`)}</td>
-                  <td class="col" width="50%" valign="top" style="padding:0 0 18px 12px;">${detail("Where", "Historic Downtown Crystal Lake")}</td>
+                  <td class="col" width="50%" valign="top" style="padding:0 0 18px 12px;">${rainDate ? detail("Rain date", escapeHtml(rainDate)) : detail("Where", "Historic Downtown Crystal Lake")}</td>
                 </tr>
                 <tr>
-                  <td class="col" colspan="2" valign="top" style="padding:0 0 28px;">${detail("Commit by", `${escapeHtml(sponsorCommitBy(input.show))}<br/>to appear on printed signage`)}</td>
+                  <td class="col" width="50%" valign="top" style="padding:0 12px 28px 0;">${rainDate ? detail("Where", "Historic Downtown Crystal Lake") : ""}</td>
+                  <td class="col" width="50%" valign="top" style="padding:0 0 28px 12px;">${detail("Commit by", `${escapeHtml(sponsorCommitBy(input.show))}<br/>to appear on printed signage`)}</td>
                 </tr>
               </table>
               <table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="background:${GOLD};">
