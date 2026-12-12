@@ -550,6 +550,22 @@ export default function HelpRequestDetailPage() {
             </SidebarCard>
           )}
 
+          {/* Linked Sponsor */}
+          {request.sponsor_id && (
+            <SidebarCard title="Linked Sponsor">
+              <Link
+                href={`/admin/sponsors/${request.sponsor_id}`}
+                style={{
+                  color: "#1565c0",
+                  fontSize: "0.85rem",
+                  textDecoration: "underline",
+                }}
+              >
+                View Sponsor
+              </Link>
+            </SidebarCard>
+          )}
+
           {/* Timestamps */}
           <SidebarCard title="Timestamps">
             <SidebarField label="Created">

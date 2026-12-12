@@ -6,8 +6,13 @@ import {
   sendHelpRequestAdminNotification,
 } from "@/lib/email";
 import { getCurrentEvent } from "@/lib/events";
+import { escapeLike } from "@/lib/escapeLike";
+import { normalizeEmail } from "@/lib/marketing";
 
 const TICKET_SUBJECT_SUFFIX = " — Crystal Lake Cars & Caffeine";
+
+/** Follow-up emails with the same subject join an open ticket from this many days back. */
+const THREAD_WINDOW_DAYS = 60;
 
 /**
  * Fetch the full email content from the Resend Received Emails API.
@@ -149,79 +154,102 @@ export async function POST(request: NextRequest) {
 
   const supabase = createServerClient();
 
-  // --- Try to match an existing help desk ticket ---
-  const ticketSubject = parseTicketSubject(subject);
+  // Subject without Re:/Fwd: prefixes; a reply to one of our emails starts with "Re:".
+  const plainSubject = subject.replace(/^(\s*(Re|Fwd|Fw)\s*:\s*)+/gi, "").trim();
+  const isReply = /^\s*Re\s*:/i.test(subject);
+  const senderPattern = escapeLike(senderEmail);
 
+  /** Add this email to an existing ticket, reopen it if needed, and tell the admins. */
+  const appendToTicket = async (ticket: { id: string; status: string; request_number: number; registration_id: string | null }) => {
+    await supabase.from("help_request_messages").insert({
+      help_request_id: ticket.id,
+      sender_type: "submitter",
+      sender_name: senderName,
+      sender_email: senderEmail,
+      body: messageBody,
+    });
+
+    if (ticket.status === "resolved" || ticket.status === "waiting_on_submitter") {
+      await supabase.from("help_requests").update({ status: "open" }).eq("id", ticket.id);
+    }
+
+    sendHelpRequestAdminNotification(ticket.id).catch((err) =>
+      console.error("[resend-inbound] Admin notification failed:", err)
+    );
+
+    await supabase.from("email_log").insert({
+      registration_id: ticket.registration_id,
+      email_type: "email_reply",
+      recipient_email: senderEmail,
+      subject,
+      resend_id: null,
+    });
+
+    console.log(`[resend-inbound] Added reply to ticket #${ticket.request_number} from ${senderEmail}`);
+    return NextResponse.json({ received: true });
+  };
+
+  // --- 1. A reply to a help desk email ("... — Crystal Lake Cars & Caffeine") ---
+  const ticketSubject = parseTicketSubject(subject);
   if (ticketSubject) {
     const { data: existingRequest } = await supabase
       .from("help_requests")
-      .select("*")
+      .select("id, status, request_number, registration_id")
       .eq("subject", ticketSubject)
-      .ilike("email", senderEmail)
+      .ilike("email", senderPattern)
       .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle();
-
-    if (existingRequest) {
-      // Add reply message to existing ticket
-      await supabase.from("help_request_messages").insert({
-        help_request_id: existingRequest.id,
-        sender_type: "submitter",
-        sender_name: senderName,
-        sender_email: senderEmail,
-        body: messageBody,
-      });
-
-      // Reopen ticket if it was resolved or waiting
-      if (
-        existingRequest.status === "resolved" ||
-        existingRequest.status === "waiting_on_submitter"
-      ) {
-        await supabase
-          .from("help_requests")
-          .update({ status: "open" })
-          .eq("id", existingRequest.id);
-      }
-
-      // Notify admins after the response; after() keeps the serverless
-      // function alive until the emails are sent.
-      after(() =>
-        sendHelpRequestAdminNotification(existingRequest.id).catch((err) =>
-          console.error("[resend-inbound] Admin notification failed:", err)
-        )
-      );
-
-      // Log the inbound email
-      await supabase.from("email_log").insert({
-        registration_id: null,
-        email_type: "email_reply",
-        recipient_email: senderEmail,
-        subject: subject,
-        resend_id: null,
-      });
-
-      console.log(
-        `[resend-inbound] Added reply to ticket #${existingRequest.request_number} from ${senderEmail}`
-      );
-      return NextResponse.json({ received: true });
-    }
+    if (existingRequest) return appendToTicket(existingRequest);
   }
 
-  // --- No match → create new ticket ---
+  // --- 2. Another email in the same conversation before we've answered ---
+  // Same sender, same subject, ticket not closed and recent: keep it on one ticket.
+  if (plainSubject) {
+    const since = new Date(Date.now() - THREAD_WINDOW_DAYS * 86400000).toISOString();
+    const { data: openTicket } = await supabase
+      .from("help_requests")
+      .select("id, status, request_number, registration_id")
+      .eq("subject", plainSubject)
+      .ilike("email", senderPattern)
+      .neq("status", "closed")
+      .gte("created_at", since)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (openTicket) return appendToTicket(openTicket);
+  }
+
+  // --- 3. New ticket ---
 
   const event = await getCurrentEvent(supabase);
 
-  // Auto-link registration if email matches a paid registration.
-  // Prefer the current event's registration, fall back to the most recent past one.
-  const { data: paidRegs } = await supabase
-    .from("registrations")
-    .select("id, event_id")
-    .ilike("email", senderEmail)
-    .eq("payment_status", "paid")
-    .order("created_at", { ascending: false })
-    .limit(20);
-  const registration =
-    paidRegs?.find((r) => r.event_id === event.id) ?? paidRegs?.[0] ?? null;
+  // Who is this? Prefer the current event's records, fall back to the most recent past one.
+  const [{ data: paidRegs }, { data: sponsorRows }, { data: campaignSends }] = await Promise.all([
+    supabase
+      .from("registrations")
+      .select("id, event_id")
+      .ilike("email", senderPattern)
+      .eq("payment_status", "paid")
+      .order("created_at", { ascending: false })
+      .limit(20),
+    supabase
+      .from("sponsors")
+      .select("id, event_id, company")
+      .ilike("email", senderPattern)
+      .neq("status", "archived")
+      .order("created_at", { ascending: false })
+      .limit(20),
+    supabase
+      .from("campaign_sends")
+      .select("audience")
+      .eq("email", normalizeEmail(senderEmail))
+      .eq("status", "sent")
+      .limit(1),
+  ]);
+  const registration = paidRegs?.find((r) => r.event_id === event.id) ?? paidRegs?.[0] ?? null;
+  const sponsor = sponsorRows?.find((r) => r.event_id === event.id) ?? sponsorRows?.[0] ?? null;
+  const repliedToCampaign = isReply && (campaignSends?.length ?? 0) > 0;
 
   const { data: helpRequest, error: insertError } = await supabase
     .from("help_requests")
@@ -229,9 +257,15 @@ export async function POST(request: NextRequest) {
       event_id: event.id,
       name: senderName,
       email: senderEmail,
-      subject: subject.replace(/^(Re|Fwd|Fw)\s*:\s*/gi, "").trim() || "Email inquiry",
-      category: "general",
+      subject: plainSubject || "Email inquiry",
+      category: sponsor ? "sponsorship" : "general",
       registration_id: registration?.id || null,
+      sponsor_id: sponsor?.id || null,
+      internal_notes: sponsor
+        ? `Email from sponsor ${sponsor.company || senderEmail}${repliedToCampaign ? " (reply to a sponsor campaign email)" : ""}.`
+        : repliedToCampaign
+          ? "Reply to a marketing campaign email."
+          : null,
     })
     .select()
     .single();
@@ -259,18 +293,20 @@ export async function POST(request: NextRequest) {
     resend_id: null,
   });
 
-  // Send confirmation and admin notification (non-blocking)
-  after(async () => {
-    await sendHelpRequestConfirmation(helpRequest.id).catch((err) =>
+  // A "we received your request" auto-reply suits support emails, not a sponsor
+  // or someone answering one of our campaign emails, so skip it for those.
+  if (!sponsor && !repliedToCampaign) {
+    sendHelpRequestConfirmation(helpRequest.id).catch((err) =>
       console.error("[resend-inbound] Confirmation email failed:", err)
     );
-    await sendHelpRequestAdminNotification(helpRequest.id).catch((err) =>
-      console.error("[resend-inbound] Admin notification failed:", err)
-    );
-  });
+  }
+
+  sendHelpRequestAdminNotification(helpRequest.id).catch((err) =>
+    console.error("[resend-inbound] Admin notification failed:", err)
+  );
 
   console.log(
-    `[resend-inbound] Created new ticket #${helpRequest.request_number} from ${senderEmail}`
+    `[resend-inbound] Created new ticket #${helpRequest.request_number} from ${senderEmail}${sponsor ? " (sponsor)" : ""}`
   );
   return NextResponse.json({ received: true });
 }

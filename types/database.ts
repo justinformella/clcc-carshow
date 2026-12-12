@@ -347,6 +347,7 @@ export type HelpRequest = {
   priority: HelpRequestPriority;
   assigned_to: string | null;
   registration_id: string | null;
+  sponsor_id: string | null;
   internal_notes: string | null;
   resolved_at: string | null;
   closed_at: string | null;

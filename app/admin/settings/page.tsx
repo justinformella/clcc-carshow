@@ -82,6 +82,7 @@ const sampleHelpRequest: HelpRequest = {
   priority: "normal",
   assigned_to: null,
   registration_id: null,
+  sponsor_id: null,
   internal_notes: null,
   resolved_at: null,
   closed_at: null,
